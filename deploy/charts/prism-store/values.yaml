@@ -64,6 +64,9 @@ env:
   dataDir: "/data"
   allowedArtifacts: "metrics-raw"
   maxBodyBytes: "268435456"
+  # Secret-less / local default. When secrets.existingSecret is set, the
+  # chart emits AUTH_MODE=bearer unless this is already bearer, mtls, or
+  # trusted-header.
   authMode: "none"
   routePrefix: ""
   hotWindowMinutes: "10"
@@ -135,7 +138,9 @@ service:
 metrics:
   enabled: "true"
   path: "/metrics"
-  perTenant: "true"
+  # Off by default. Set "true" to add a tenant label on query/error/file
+  # and query-plane RED series (capped at 256 values).
+  perTenant: "false"
   # Extra cgroup / DuckDB-role / per-job RSS series. Off by default; the scrape
   # stays cheap until an operator turns this on for a soak.
   memoryObserve: "false"
@@ -158,7 +163,7 @@ metrics:
 # read metrics. Narrowing the ingest selector below also locks Prometheus out —
 # widen it to include the monitoring namespace when you enable a ServiceMonitor.
 networkPolicy:
-  enabled: false
+  enabled: true
   ingest:
     namespaceSelector: {}
     podSelector: {}

@@ -38,6 +38,14 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
+func readRepo(t *testing.T, elem ...string) []byte {
+	t.Helper()
+	parts := append([]string{repoRoot(t)}, elem...)
+	body, err := os.ReadFile(filepath.Join(parts...))
+	require.NoError(t, err)
+	return body
+}
+
 func TestPatchedLibblkidContract_edgeCases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

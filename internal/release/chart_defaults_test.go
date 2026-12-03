@@ -1,8 +1,6 @@
 package release_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,44 +29,39 @@ type alertChartValues struct {
 	NetworkPolicy networkPolicyValues `yaml:"networkPolicy"`
 }
 
-func loadYAML(t *testing.T, rel string, dest any) {
+func loadYAML(t *testing.T, dest any, elem ...string) {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), rel))
-	require.NoError(t, err)
-	require.NoError(t, yaml.Unmarshal(body, dest))
+	require.NoError(t, yaml.Unmarshal(readRepo(t, elem...), dest))
 }
 
 func TestChartNetworkPolicyEnabledByDefault(t *testing.T) {
 	t.Parallel()
 	var store storeChartValues
-	loadYAML(t, "deploy/charts/prism-store/values.yaml", &store)
+	loadYAML(t, &store, "deploy", "charts", "prism-store", "values.yaml")
 	require.True(t, store.NetworkPolicy.Enabled, "prism-store networkPolicy.enabled default")
 
 	var alert alertChartValues
-	loadYAML(t, "deploy/charts/prism-alert/values.yaml", &alert)
+	loadYAML(t, &alert, "deploy", "charts", "prism-alert", "values.yaml")
 	require.True(t, alert.NetworkPolicy.Enabled, "prism-alert networkPolicy.enabled default")
 }
 
 func TestChartMetricsPerTenantDefaultsOff(t *testing.T) {
 	t.Parallel()
 	var store storeChartValues
-	loadYAML(t, "deploy/charts/prism-store/values.yaml", &store)
+	loadYAML(t, &store, "deploy", "charts", "prism-store", "values.yaml")
 	require.Equal(t, "false", store.Metrics.PerTenant)
 }
 
 func TestChartAuthModeHelperDefaultsBearerWhenSecretSet(t *testing.T) {
 	t.Parallel()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/charts/prism-store/templates/_helpers.tpl"))
-	require.NoError(t, err)
-	text := string(body)
+	text := string(readRepo(t, "deploy", "charts", "prism-store", "templates", "_helpers.tpl"))
 	require.Contains(t, text, `define "prism-store.authMode"`)
 	require.Contains(t, text, "existingSecret")
 	require.Contains(t, text, "bearer")
 
-	sts, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/charts/prism-store/templates/statefulset.yaml"))
-	require.NoError(t, err)
-	require.Contains(t, string(sts), `include "prism-store.authMode"`)
-	require.NotContains(t, string(sts), ".Values.env.authMode | quote")
+	sts := string(readRepo(t, "deploy", "charts", "prism-store", "templates", "statefulset.yaml"))
+	require.Contains(t, sts, `include "prism-store.authMode"`)
+	require.NotContains(t, sts, ".Values.env.authMode | quote")
 }
 
 func TestChartAuthModeHelperContract_edgeCases(t *testing.T) {
@@ -95,32 +88,30 @@ func TestChartAuthModeHelperContract_edgeCases(t *testing.T) {
 func TestChartSecretlessAuthModeStaysNone(t *testing.T) {
 	t.Parallel()
 	var store storeChartValues
-	loadYAML(t, "deploy/charts/prism-store/values.yaml", &store)
+	loadYAML(t, &store, "deploy", "charts", "prism-store", "values.yaml")
 	require.Equal(t, "none", store.Env.AuthMode)
 	require.Empty(t, store.Secrets.ExistingSecret)
 }
 
 func TestGoldenNetworkPolicyPresent(t *testing.T) {
 	t.Parallel()
-	for _, rel := range []string{
-		"deploy/charts/prism-store/testdata/golden/default.yaml",
-		"deploy/charts/prism-alert/testdata/golden/default.yaml",
+	for _, wf := range [][]string{
+		{"deploy", "charts", "prism-store", "testdata", "golden", "default.yaml"},
+		{"deploy", "charts", "prism-alert", "testdata", "golden", "default.yaml"},
 	} {
-		t.Run(rel, func(t *testing.T) {
+		name := strings.Join(wf, "/")
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := os.ReadFile(filepath.Join(repoRoot(t), rel))
-			require.NoError(t, err)
-			require.Contains(t, string(body), "kind: NetworkPolicy")
+			require.Contains(t, string(readRepo(t, wf...)), "kind: NetworkPolicy")
 		})
 	}
 }
 
 func TestGoldenMetricsPerTenantFalse(t *testing.T) {
 	t.Parallel()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/charts/prism-store/testdata/golden/default.yaml"))
-	require.NoError(t, err)
-	require.Contains(t, string(body), "name: METRICS_PER_TENANT")
-	require.True(t, strings.Contains(string(body), "name: METRICS_PER_TENANT\n              value: \"false\""),
+	body := string(readRepo(t, "deploy", "charts", "prism-store", "testdata", "golden", "default.yaml"))
+	require.Contains(t, body, "name: METRICS_PER_TENANT")
+	require.True(t, strings.Contains(body, "name: METRICS_PER_TENANT\n              value: \"false\""),
 		"golden must ship METRICS_PER_TENANT=false")
 }
 

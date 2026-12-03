@@ -27,8 +27,8 @@
 // Prometheus exporter: GET /metrics is served next to /healthz on every HTTP
 // plane, unauthenticated, so a scraper needs no credential and no second port
 // (restrict it with a NetworkPolicy). Disable with METRICS_ENABLED=false, move
-// it with METRICS_PATH, and drop the tenant dimension from query, error, and
-// file series with METRICS_PER_TENANT=false. Extra memory-debug series (cgroup,
+// it with METRICS_PATH, and add the tenant dimension on query, error, and
+// file series with METRICS_PER_TENANT=true (default false). Extra memory-debug series (cgroup,
 // DuckDB open counts by role, per-job RSS/heap snapshots) are off by default;
 // set MEMORY_OBSERVE=true while metrics are enabled to register them.
 // Background jobs: set RUN_JOBS=false to skip all lifecycle maintenance
@@ -265,7 +265,7 @@ func loadConfig() serverConfig {
 		metrics: metrics.Config{
 			Enabled:                envBool("METRICS_ENABLED", true),
 			Path:                   envOr("METRICS_PATH", metrics.DefaultPath),
-			PerTenant:              envBool("METRICS_PER_TENANT", true),
+			PerTenant:              envBool("METRICS_PER_TENANT", false),
 			Observe:                envBool("MEMORY_OBSERVE", false),
 			GoMemLimitBytes:        config.ParseByteSizeOrZero(os.Getenv("GOMEMLIMIT")),
 			DuckDBMemoryLimitBytes: config.ParseByteSizeOrZero(os.Getenv("DUCKDB_MEMORY_LIMIT")),
@@ -290,6 +290,31 @@ func (cfg *serverConfig) queryThreads() int {
 		return cfg.queryDuckdbThreads
 	}
 	return cfg.duckdbThreads
+}
+
+func documentedOpenAuth() bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_MODE")), "none") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PRISM_DEV_PROFILE"))) {
+	case "dev", "test", "local", "true", "1":
+		return true
+	}
+	return false
+}
+
+func validateOpenAuth(cfg *serverConfig) error {
+	mode, err := storeingest.ParseAuthMode(cfg.authMode)
+	if err != nil {
+		return fmt.Errorf("auth mode: %w", err)
+	}
+	if mode != storeingest.AuthNone {
+		return nil
+	}
+	if documentedOpenAuth() {
+		return nil
+	}
+	return fmt.Errorf("AUTH_MODE is unset (resolved to none); set AUTH_MODE=none for documented local/dev, set PRISM_DEV_PROFILE=dev, or set AUTH_MODE=bearer, mtls, or trusted-header")
 }
 
 func (cfg *serverConfig) validateSegmentFormats() error {
@@ -1016,6 +1041,10 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := loadConfig()
 	if err := cfg.validateSegmentFormats(); err != nil {
+		logger.Error("prism-store config", "err", err)
+		os.Exit(1)
+	}
+	if err := validateOpenAuth(&cfg); err != nil {
 		logger.Error("prism-store config", "err", err)
 		os.Exit(1)
 	}

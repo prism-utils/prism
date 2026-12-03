@@ -25,5 +25,6 @@ Admin routes share the public listener (combined plane). Set env.adminListenAddr
 
 Data volume: {{ .Values.env.dataDir }} ({{ .Values.persistence.size }} when persistence.enabled).
 
-Security: prism-store AUTH_MODE defaults to "none" (trusted networks only).
+Security: secret-less AUTH_MODE is "none" (trusted networks / local only).
+When secrets.existingSecret is set, the chart sets AUTH_MODE=bearer.
 Do not expose ingest/query without bearer tokens or RBAC, and prefer ADMIN_LISTEN_ADDR split-plane.

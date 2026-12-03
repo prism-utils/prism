@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -40,7 +41,10 @@ func TestRunServeJobsEnabledRunsScratchGC(t *testing.T) {
 	defer func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("runServe: %v", err)
+			}
 		case <-time.After(15 * time.Second):
 		}
 	}()
@@ -84,7 +88,10 @@ func TestRunServeJobsDisabledSkipsScratchGC(t *testing.T) {
 	defer func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("runServe: %v", err)
+			}
 		case <-time.After(15 * time.Second):
 		}
 	}()

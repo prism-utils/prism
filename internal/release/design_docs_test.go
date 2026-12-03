@@ -1,8 +1,6 @@
 package release_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,9 +9,7 @@ import (
 
 func TestDesignMarksPprofAsNotImplemented(t *testing.T) {
 	t.Parallel()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), "docs/DESIGN.md"))
-	require.NoError(t, err)
-	text := string(body)
+	text := string(readRepo(t, "docs", "DESIGN.md"))
 	require.Contains(t, strings.ToLower(text), "pprof")
 
 	lower := strings.ToLower(text)

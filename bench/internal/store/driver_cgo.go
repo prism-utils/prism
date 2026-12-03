@@ -268,7 +268,10 @@ func (d *cgoDriver) stopServer(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		_ = d.cmd.Process.Kill()
-	case <-done:
+	case err := <-done:
+		if err != nil && ctx.Err() == nil {
+			return err
+		}
 	}
 	d.cmd = nil
 	time.Sleep(200 * time.Millisecond)

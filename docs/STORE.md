@@ -319,6 +319,11 @@ True internal land failures (disk, catalog) still return `500 ingest failed`.
 
 ### Auth modes (`AUTH_MODE`)
 
+Unset `AUTH_MODE` fails process start (the compiled default is `none`, which is
+only allowed when `AUTH_MODE=none` is set explicitly — tests, compose, secret-less
+helm — or `PRISM_DEV_PROFILE` is `dev`/`test`/`local`). Helm emits `bearer` when
+`secrets.existingSecret` is set.
+
 | Mode | Check | Tenant match |
 |---|---|---|
 | `none` | open | path tenant authoritative |
@@ -433,21 +438,22 @@ Two rules keep the series count bounded:
   `admin_queue`, `admin_ensure`, `admin_compact`) and are **never** derived from a request path.
   A tenant id can never appear in a route label. Query-plane RED uses a separate
   closed `api` label (`promql` \| `loki` \| `sql`) with the same rule.
-- **Tenant labels are opt-in and capped.** `METRICS_PER_TENANT=true` (default)
-  adds `tenant` to the query, error, file, and query-plane RED request/duration
-  families (`query_inflight` stays `api`-only). The store admits at most
-  **256** distinct tenant label values; every namespace past that folds into
-  `tenant="__over_limit__"`, a value no real namespace can take. With
-  `METRICS_PER_TENANT=false`, the older per-tenant USE families are absent and
-  query RED series remain but **drop** the `tenant` label (they do not emit an
-  empty one).
+- **Tenant labels are opt-in and capped.** `METRICS_PER_TENANT=true` (set this
+  to enable; default is `false`) adds `tenant` to the query, error, file, and
+  query-plane RED request/duration families (`query_inflight` stays `api`-only).
+  The store admits at most **256** distinct tenant label values; every namespace
+  past that folds into `tenant="__over_limit__"`, a value no real namespace can
+  take. With the default `METRICS_PER_TENANT=false`, the older per-tenant USE
+  families are absent and query RED series remain but **drop** the `tenant`
+  label (they do not emit an empty one).
 
 Series budget with per-tenant on: roughly `T × (routes + code classes +
 artifacts + query APIs + 2)` where `T` is the active tenant count capped at 256 — on the
-order of a few thousand series for a busy multi-tenant writer. Set
+order of a few thousand series for a busy multi-tenant writer. Leave
 `METRICS_PER_TENANT=false` on a store with many short-lived namespaces; the
 route-level HTTP, query RED (without tenant), queue, engine, and lifecycle-job
-series stay on.
+series stay on. Enable with `METRICS_PER_TENANT=true` or chart
+`metrics.perTenant: "true"`.
 
 ### Scraping in Kubernetes
 
@@ -461,9 +467,10 @@ metrics:
 ```
 
 It targets the existing `http` service port and overrides only the path, since
-metrics share the public listener. If `networkPolicy.enabled=true`, widen the
-ingest selector to admit the monitoring namespace — otherwise the policy blocks
-the scrape along with everything else on that port.
+metrics share the public listener. `networkPolicy.enabled` defaults **on**;
+widen the ingest selector to admit the monitoring namespace — otherwise the
+policy blocks the scrape along with everything else on that port. Set
+`networkPolicy.enabled=false` only for clusters without NetworkPolicy support.
 
 ---
 

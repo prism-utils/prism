@@ -67,7 +67,7 @@ spec:
             - name: MAX_BODY_BYTES
               value: {{ .Values.env.maxBodyBytes | quote }}
             - name: AUTH_MODE
-              value: {{ .Values.env.authMode | quote }}
+              value: {{ include "prism-store.authMode" . | quote }}
             {{- if .Values.env.routePrefix }}
             - name: ROUTE_PREFIX
               value: {{ .Values.env.routePrefix | quote }}

@@ -1,8 +1,6 @@
 package release_test
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,37 +15,39 @@ const (
 )
 
 var (
-	usesLine = regexp.MustCompile(`(?m)^\s+- uses:\s+(\S+)`)
+	usesLine = regexp.MustCompile(`(?m)^\s+-?\s*uses:\s+(\S+)`)
 	shaRef   = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$`)
 )
 
-func workflowUses(t *testing.T, rel string) []string {
+func workflowUses(t *testing.T, elem ...string) []string {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), rel))
-	require.NoError(t, err)
+	body := readRepo(t, elem...)
 	var out []string
 	for _, m := range usesLine.FindAllStringSubmatch(string(body), -1) {
 		out = append(out, m[1])
 	}
-	require.NotEmpty(t, out, "%s has no uses: lines", rel)
+	require.NotEmpty(t, out, "%s has no uses: lines", strings.Join(elem, "/"))
 	return out
 }
 
 func TestCIGolangCILintPin(t *testing.T) {
 	t.Parallel()
-	body, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
-	require.NoError(t, err)
+	body := readRepo(t, ".github", "workflows", "ci.yml")
 	require.Contains(t, string(body), "golangci-lint@"+golangciLint)
 	require.NotContains(t, string(body), "golangci-lint@v2.12.0")
 }
 
 func TestWorkflowActionsAreSHAPinned(t *testing.T) {
 	t.Parallel()
-	for _, rel := range []string{".github/workflows/ci.yml", ".github/workflows/release.yml"} {
-		t.Run(rel, func(t *testing.T) {
+	for _, wf := range [][]string{
+		{".github", "workflows", "ci.yml"},
+		{".github", "workflows", "release.yml"},
+	} {
+		name := strings.Join(wf, "/")
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			for _, use := range workflowUses(t, rel) {
-				require.Truef(t, shaRef.MatchString(use), "%s uses %q — pin to a 40-char commit SHA, not a floating tag", rel, use)
+			for _, use := range workflowUses(t, wf...) {
+				require.Truef(t, shaRef.MatchString(use), "%s uses %q — pin to a 40-char commit SHA, not a floating tag", name, use)
 			}
 		})
 	}
@@ -56,9 +56,8 @@ func TestWorkflowActionsAreSHAPinned(t *testing.T) {
 func TestWorkflowPinsCheckoutAndSetupGo(t *testing.T) {
 	t.Parallel()
 	var all []string
-	for _, rel := range []string{".github/workflows/ci.yml", ".github/workflows/release.yml"} {
-		all = append(all, workflowUses(t, rel)...)
-	}
+	all = append(all, workflowUses(t, ".github", "workflows", "ci.yml")...)
+	all = append(all, workflowUses(t, ".github", "workflows", "release.yml")...)
 	joined := strings.Join(all, "\n")
 	require.Contains(t, joined, "actions/checkout@"+checkoutV4SHA)
 	require.Contains(t, joined, "actions/setup-go@"+setupGoV5SHA)

@@ -769,7 +769,7 @@ see [`STORE.md`](STORE.md).
 | `ADMIN_LISTEN_ADDR` | string | _(empty — off)_ | When set, binds `/admin/*` (including `/admin/queue`), `/stats`, and query/SQL on a second HTTP server; public `LISTEN_ADDR` keeps ingest + health only. Unset = single mux (dev). |
 | `ADMIN_TOKEN` | string | _(empty — off)_ | Static bearer for admin-plane routes when RBAC is off. Constant-time compare. Superseded when `AUTHZ_POLICY_FILE` is set. |
 | `ALLOWED_ARTIFACTS` | string (comma-separated) | `metrics-raw` | Artifact types accepted on ingest routes. Logs (`logs-raw`/`logs-template`/`logs-summary`) land under `<tenant>/logs/` and query via `logs`. `alert-events` lands under `<tenant>/alerts/alert-events/` and queries via `alert_events`. Add them here to enable (e.g. `metrics-raw,logs-summary,alert-events`). |
-| `AUTH_MODE` | string | `none` | Ingest/Flight auth when RBAC is off: `none`, `bearer`, `mtls`, `trusted-header`. HTTP ingest ignores this when RBAC is on (JWT). Flight always uses `AUTH_MODE`. |
+| `AUTH_MODE` | string | `none` (must be set) | Ingest/Flight auth when RBAC is off: `none`, `bearer`, `mtls`, `trusted-header`. **Unset fails process start** (the compiled default is `none`, which is only allowed when `AUTH_MODE=none` is set explicitly or `PRISM_DEV_PROFILE` is a documented profile). HTTP ingest ignores this when RBAC is on (JWT). Flight always uses `AUTH_MODE`. Helm emits `bearer` when `secrets.existingSecret` is set. |
 | `AUTHZ_POLICY_FILE` | string | _(empty — off)_ | Path to deny-by-default RBAC policy YAML. When set, enables JWT/OIDC + RBAC on HTTP query/ingest/admin routes. |
 | `AUTHZ_RELOAD_SECONDS` | int (seconds) | `15` | Policy file reload poll interval. |
 | `CLIENT_TENANTS` | string (comma-separated) | _(empty)_ | Owned tenant namespaces in `client` mode; **required** when `MODE=client`. |
@@ -810,7 +810,7 @@ see [`STORE.md`](STORE.md).
 | `MERGE_TICK_SECONDS` | int (seconds) | `60` | Tier merge ticker interval. |
 | `METRICS_ENABLED` | bool | `true` | Prometheus exporter. When `false`, no collectors are registered and the scrape path returns `404`. |
 | `METRICS_PATH` | string | `/metrics` | Scrape path, mounted on every HTTP plane next to `/healthz`. A value that is not an absolute path falls back to the default. |
-| `METRICS_PER_TENANT` | bool | `true` | Adds the `tenant` label to query, error, lifecycle file, and query-plane RED request/duration series. `false` drops the older per-tenant USE families entirely and omits the `tenant` label from query RED (series stay, label does not); route-level HTTP and `query_inflight` are unaffected. See the series budget in [`STORE.md`](STORE.md#observability--prometheus-metrics). |
+| `METRICS_PER_TENANT` | bool | `false` | When `true`, adds the `tenant` label to query, error, lifecycle file, and query-plane RED request/duration series (capped at 256 values). Default `false` drops the older per-tenant USE families entirely and omits the `tenant` label from query RED (series stay, label does not); route-level HTTP and `query_inflight` are unaffected. Enable with `METRICS_PER_TENANT=true` or chart `metrics.perTenant: "true"`. See the series budget in [`STORE.md`](STORE.md#observability--prometheus-metrics). |
 | `MEMORY_OBSERVE` | bool | `false` | Extra memory-debug series on `/metrics` (cgroup v2, DuckDB open counts by role, per-job RSS/heap snapshots) plus one slog line per lifecycle job. Independent of `METRICS_ENABLED`; inert when metrics are off (no scrape). Default scrape is unchanged when this is false. |
 | `MODE` | string | `standalone` | Deployment role: `standalone`, `client`, or `cluster`. |
 | `OIDC_AUDIENCE` | string (comma-separated) | _(required when RBAC on)_ | Accepted JWT `aud` values. |
@@ -822,6 +822,7 @@ see [`STORE.md`](STORE.md).
 | `PROMQL_MAX_POINTS` | int | `11000` | Max resolution steps per range query (`(end-start)/step`); exceeding returns `400`. |
 | `PROMQL_MAX_SAMPLES` | int | `50000000` | Max samples a single PromQL query may load into memory (mirrors Prometheus `--query.max-samples`); exceeding returns `422`. |
 | `PROMQL_TIMEOUT_SECONDS` | int (seconds) | `30` | Per-query timeout for the PromQL API. |
+| `PRISM_DEV_PROFILE` | string | _(empty)_ | Documented local/dev allow-list for open ingest. Values `dev`, `test`, `local`, `true`, `1` let process start with unset `AUTH_MODE` (resolved `none`). Production must not set this. |
 | `QUERY_HOT_ONLY` | bool | `false` | When `true`, structured query, `/sql`, and PromQL sandboxes union only the hot snapshot (no tier/rollup files). A request cannot widen this. When `false`, those planes still skip files whose catalog `[min_ts, max_ts]` misses the query window, and auto-select the snapshot when the window sits inside snapshot coverage (stats first; `HOT_WINDOW_*` only if stats are missing). |
 | `RETENTION_DAYS` | int | `15` | Delete metrics tier segments, rollups, log windows, published hot snapshots, and engine hot rows strictly older than this window. Empty/corrupt rollups are deleted without aborting the tick; per-tenant errors are logged and skipped. Live `engine.duckdb` is not unlinked. |
 | `RETENTION_TICK_HOURS` | int (hours) | `1` | Retention ticker interval when `RETENTION_TICK_SECONDS` is unset. |
@@ -884,7 +885,8 @@ Applied in order; the first failure wins:
 5. **Land** — `engine.Ingest`; empty body is a no-op (`204`)
 
 
-> **Security:** `AUTH_MODE` defaults to `none` for trusted networks only. Do **not**
+> **Security:** Unset `AUTH_MODE` fails process start. Explicit `AUTH_MODE=none`
+> is for trusted networks and documented local/dev only. Do **not**
 > expose ingest/query to untrusted networks without `bearer` / RBAC and preferably
 > `ADMIN_LISTEN_ADDR` split-plane. See [`STORE.md`](STORE.md#rbac) and [`LICENSE_FAQ.md`](LICENSE_FAQ.md).
 

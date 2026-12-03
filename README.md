@@ -51,7 +51,8 @@ Store (CGO + DuckDB): `go build -tags duckdb_arrow ./cmd/prism-store`
 Charts: `deploy/charts/prism-store`, `deploy/charts/prism-alert`  
 Compose examples: `deploy/docker-compose.*.yml`
 
-**Auth:** `AUTH_MODE` defaults to `none` for trusted networks. Do **not** expose
+**Auth:** Unset `AUTH_MODE` fails process start. Explicit `AUTH_MODE=none` is
+for trusted networks and documented local/dev. Do **not** expose
 ingest/query to untrusted networks without `bearer`/RBAC and preferably
 `ADMIN_LISTEN_ADDR` split-plane. See [`STORE` RBAC](docs/STORE.md#rbac).
 
