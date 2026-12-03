@@ -168,8 +168,8 @@ func TestMetricsConfigDefaultsOn(t *testing.T) {
 	if !cfg.metrics.Enabled {
 		t.Fatal("METRICS_ENABLED default = false, want true")
 	}
-	if !cfg.metrics.PerTenant {
-		t.Fatal("METRICS_PER_TENANT default = false, want true")
+	if cfg.metrics.PerTenant {
+		t.Fatal("METRICS_PER_TENANT default = true, want false")
 	}
 	if cfg.metrics.Path != metrics.DefaultPath {
 		t.Fatalf("METRICS_PATH default = %q, want %q", cfg.metrics.Path, metrics.DefaultPath)
@@ -182,7 +182,7 @@ func TestMetricsConfigDefaultsOn(t *testing.T) {
 func TestMetricsConfigReadsEnvOverrides(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("METRICS_ENABLED", "false")
-	t.Setenv("METRICS_PER_TENANT", "false")
+	t.Setenv("METRICS_PER_TENANT", "true")
 	t.Setenv("METRICS_PATH", "/internal/metrics")
 	t.Setenv("MEMORY_OBSERVE", "true")
 	t.Setenv("GOMEMLIMIT", "1638MB")
@@ -192,8 +192,8 @@ func TestMetricsConfigReadsEnvOverrides(t *testing.T) {
 	if cfg.metrics.Enabled {
 		t.Fatal("METRICS_ENABLED=false was not honored")
 	}
-	if cfg.metrics.PerTenant {
-		t.Fatal("METRICS_PER_TENANT=false was not honored")
+	if !cfg.metrics.PerTenant {
+		t.Fatal("METRICS_PER_TENANT=true was not honored")
 	}
 	if cfg.metrics.Path != "/internal/metrics" {
 		t.Fatalf("METRICS_PATH = %q, want /internal/metrics", cfg.metrics.Path)

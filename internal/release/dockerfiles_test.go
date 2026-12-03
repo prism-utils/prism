@@ -89,6 +89,21 @@ func TestReleaseDockerfilesUpgradeLibblkidFromTrixieSecurity(t *testing.T) {
 	}
 }
 
+func TestE2ERuntimeDockerfilesUseTrixieSlim(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	for _, name := range []string{"Dockerfile.agent.cgo", "Dockerfile.store.build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, err := os.ReadFile(filepath.Join(root, name))
+			require.NoError(t, err)
+			text := string(body)
+			require.Contains(t, text, "debian:trixie-slim")
+			require.NotContains(t, text, "debian:bookworm-slim")
+		})
+	}
+}
+
 func TestAlertReleaseDockerfileStaysDistroless(t *testing.T) {
 	t.Parallel()
 	body, err := os.ReadFile(filepath.Join(repoRoot(t), "Dockerfile.alert.release"))
