@@ -4,7 +4,7 @@
   This file IS the loop state (see .ai/workflows/feature-loop.md).
 -->
 
-Status: READY
+Status: IN_REVIEW
 <!-- one of: DRAFT | READY | IN_REVIEW | CHANGES_REQUESTED | ALL_OK -->
 
 - **Slug / branch:** `cursor/wave1-prism-hardening-f9b1`
@@ -112,25 +112,25 @@ and default `METRICS_PER_TENANT` off so cardinality is opt-in.
 
 ## 5. Acceptance checklist  (developer checks these off)
 
-- [ ] U13: `go.mod` pins `google.golang.org/grpc` v1.83.2 and
+- [x] U13: `go.mod` pins `google.golang.org/grpc` v1.83.2 and
       `github.com/apache/thrift` v0.24.0; `go mod tidy` clean
-- [ ] U14: `.github/workflows/ci.yml` installs golangci-lint **v2.15.0**
-- [ ] U15: every `uses:` in `ci.yml` and `release.yml` is SHA-pinned;
+- [x] U14: `.github/workflows/ci.yml` installs golangci-lint **v2.15.0**
+- [x] U15: every `uses:` in `ci.yml` and `release.yml` is SHA-pinned;
       `actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5`;
       `actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff`
-- [ ] U16: `Dockerfile.agent.cgo` and `Dockerfile.store.build` runtime FROM
+- [x] U16: `Dockerfile.agent.cgo` and `Dockerfile.store.build` runtime FROM
       `debian:trixie-slim`
-- [ ] S22: unset `AUTH_MODE` (resolved none) fails process validation;
+- [x] S22: unset `AUTH_MODE` (resolved none) fails process validation;
       explicit `AUTH_MODE=none` and `PRISM_DEV_PROFILE` allow none;
       chart emits bearer when `secrets.existingSecret` is set
-- [ ] S23: `prism-store` and `prism-alert` `networkPolicy.enabled` default
+- [x] S23: `prism-store` and `prism-alert` `networkPolicy.enabled` default
       true; golden fixtures updated
-- [ ] S55: `docs/DESIGN.md` no longer claims pprof-behind-flag as
+- [x] S55: `docs/DESIGN.md` no longer claims pprof-behind-flag as
       implemented; no ungated pprof added
-- [ ] P33: `METRICS_PER_TENANT` defaults false in `main.go` and chart
+- [x] P33: `METRICS_PER_TENANT` defaults false in `main.go` and chart
       values; docs say how to enable; tests updated
-- [ ] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
-- [ ] `make lint test` green locally (full-tests N/A: pins, docs, chart
+- [x] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
+- [x] `make lint test` green locally (full-tests N/A: pins, docs, chart
       defaults, process-entry validation; no I/O/encoding/wiring change)
 
 ## 6. Mandatory review gates  (reviewer owns — unchecks with a reason on failure)
