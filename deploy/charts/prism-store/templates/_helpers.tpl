@@ -98,3 +98,17 @@ Image reference with tag defaulting to appVersion.
 {{- $tag := default .Chart.AppVersion .Values.image.tag -}}
 {{- printf "%s:%s" .Values.image.repository $tag -}}
 {{- end }}
+
+{{/*
+AUTH_MODE for the store process. A wired Secret means ingest must not stay
+open: env.authMode "none" becomes bearer. Explicit bearer/mtls/trusted-header
+are left alone. Secret-less installs keep none (documented local/dev).
+*/}}
+{{- define "prism-store.authMode" -}}
+{{- $mode := default "none" .Values.env.authMode -}}
+{{- if and .Values.secrets.existingSecret (eq $mode "none") -}}
+bearer
+{{- else -}}
+{{- $mode -}}
+{{- end -}}
+{{- end }}

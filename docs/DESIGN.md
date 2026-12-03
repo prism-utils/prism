@@ -478,7 +478,8 @@ these outputs produce are frozen and versioned as a consumer-facing contract in
   errors for expected conditions (EOF, config-not-found).
 - **Self-observability**: structured logs via `log/slog`; internal metrics
   (records in/out/dropped, batch sizes, bytes emitted, output latency, retries)
-  exposed via an optional Prometheus endpoint; `pprof` behind a flag. These are
+  exposed via an optional Prometheus endpoint. `pprof` behind a flag is not implemented
+  (do not add ungated pprof). These are
   first-class because "silent zero-data" is the failure mode we most fear.
 
 ---
@@ -554,7 +555,7 @@ internal/
   processor/{summary,template}/    # built-ins in this cut (ml, script deferred)
   encoder/{raw,parquet,json}/
   output/{stdout,file,http}/
-  obs/                     # slog + metrics + pprof wiring
+  obs/                     # slog + metrics; pprof wiring is not implemented
   components/              # Default() assembler: registers the built-ins
 pkg/                       # (only if we ever expose a stable public API)
 ```
@@ -863,9 +864,9 @@ in-flight and waiting against their caps, resident tenant handles against
 `MAX_OPEN_TENANTS`, landing-file depth against `MAX_LOG_FILES`), errors as
 counters (HTTP status classes, reason-tagged queue sheds, lifecycle tick
 failures), and latency as histograms. `METRICS_ENABLED` defaults **on**,
-`METRICS_PATH` defaults `/metrics`, and `METRICS_PER_TENANT` defaults **on**
-because the product ask is per-tenant load with ALL derived as
-`sum without (tenant)`. `MEMORY_OBSERVE` defaults **off**. When it is on and
+`METRICS_PATH` defaults `/metrics`, and `METRICS_PER_TENANT` defaults **off**
+(set `METRICS_PER_TENANT=true` to add a capped `tenant` label and derive ALL as
+`sum without (tenant)`). `MEMORY_OBSERVE` defaults **off**. When it is on and
 metrics are enabled, the same scrape adds cgroup v2 memory files, parsed
 `GOMEMLIMIT` / `DUCKDB_MEMORY_LIMIT`, live DuckDB instance counts on a closed
 `role` set, and per-lifecycle-job RSS / heap / cgroup snapshots. It does not

@@ -14,9 +14,9 @@ RUN go build -tags duckdb_arrow -trimpath \
     -ldflags "-s -w -X github.com/prism-utils/prism/internal/version.Version=${VERSION}" \
     -o /out/prism-store ./cmd/prism-store
 
-# Runtime shares the builder's glibc (bookworm, 2.36) and adds libstdc++ for
-# DuckDB plus wget for the compose healthcheck.
-FROM debian:bookworm-slim
+# Runtime is debian:trixie-slim so e2e images match the release base. The
+# bookworm builder links glibc 2.36, which loads on trixie's newer glibc.
+FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates libstdc++6 wget \
  && rm -rf /var/lib/apt/lists/*

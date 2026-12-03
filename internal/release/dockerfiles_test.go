@@ -38,6 +38,14 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
+func readRepo(t *testing.T, elem ...string) []byte {
+	t.Helper()
+	parts := append([]string{repoRoot(t)}, elem...)
+	body, err := os.ReadFile(filepath.Join(parts...))
+	require.NoError(t, err)
+	return body
+}
+
 func TestPatchedLibblkidContract_edgeCases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -85,6 +93,21 @@ func TestReleaseDockerfilesUpgradeLibblkidFromTrixieSecurity(t *testing.T) {
 			require.NotEmpty(t, body)
 			require.Empty(t, patchedLibblkidContract(string(body)), "%s must install patched libblkid from trixie-security", name)
 			require.Contains(t, string(body), "debian:trixie-slim")
+		})
+	}
+}
+
+func TestE2ERuntimeDockerfilesUseTrixieSlim(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	for _, name := range []string{"Dockerfile.agent.cgo", "Dockerfile.store.build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body, err := os.ReadFile(filepath.Join(root, name))
+			require.NoError(t, err)
+			text := string(body)
+			require.Contains(t, text, "debian:trixie-slim")
+			require.NotContains(t, text, "debian:bookworm-slim")
 		})
 	}
 }

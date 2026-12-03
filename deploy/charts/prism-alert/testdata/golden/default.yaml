@@ -1,4 +1,32 @@
 ---
+# Source: prism-alert/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: golden-prism-alert
+  labels:
+    helm.sh/chart: prism-alert-0.1.0
+    app.kubernetes.io/name: prism-alert
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prism-alert
+      app.kubernetes.io/instance: golden
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      from:
+        - namespaceSelector:
+            {}
+          podSelector:
+            {}
+---
 # Source: prism-alert/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount

@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -90,13 +91,19 @@ func TestE2E_FlightToParquet(t *testing.T) {
 
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop after cancel")
 	}
 	recCancel()
 	select {
-	case <-recDone:
+	case err := <-recDone:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("receiver: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("receiver did not stop after cancel")
 	}

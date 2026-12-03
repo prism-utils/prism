@@ -111,8 +111,9 @@ service:
 
 networkPolicy:
   # The ruler makes only egress calls (store + notifier) and exposes health
-  # probes; enable to restrict who may reach the probe port.
-  enabled: false
+  # probes; default on so operators tighten selectors rather than forget
+  # the policy. Empty selectors match all sources until narrowed.
+  enabled: true
   ingress:
     namespaceSelector: {}
     podSelector: {}

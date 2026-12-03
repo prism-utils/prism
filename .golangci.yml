@@ -41,6 +41,7 @@ linters:
     gosec:
       excludes:
         - G304 # file path from config is expected for a file input/output agent
+        - G703 # store walks operator DATA_DIR tenant trees; not request-path join
   exclusions:
     rules:
       # Test files may allocate freely and skip some doc/style rules.
