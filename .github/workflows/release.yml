@@ -61,14 +61,13 @@ jobs:
       - name: build store image for scanning
         run: docker build -f Dockerfile.store.release -t prism-store:scan scanctx-store
       - name: store image runtime smoke (glibc/base skew gate)
-        # The store binary is CGO (DuckDB) and links glibc at load time. A
-        # build-vs-runtime glibc skew (e.g. binary built on glibc 2.39 shipped
-        # on a base with 2.36) only surfaces when the image is *run*, not by
-        # Trivy. Boot the image and require it to reach "listening"; fail the
-        # release otherwise so a broken image is never published (see prism#59).
+        # CGO load-time glibc skew only shows up when the image runs. Unset
+        # AUTH_MODE fails start; the smoke opts into documented none. Keep the
+        # detached container so an immediate exit still has logs.
         run: |
           set -e
-          docker run --rm -d --name prism-store-smoke prism-store:scan >/dev/null
+          docker run --rm --entrypoint /usr/local/bin/prism-store prism-store:scan version
+          docker run -d --name prism-store-smoke -e AUTH_MODE=none prism-store:scan >/dev/null
           ok=""
           for _ in $(seq 1 20); do
             if docker logs prism-store-smoke 2>&1 | grep -q "prism-store listening"; then
