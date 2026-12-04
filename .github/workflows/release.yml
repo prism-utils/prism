@@ -63,7 +63,8 @@ jobs:
       - name: store image runtime smoke (glibc/base skew gate)
         # CGO load-time glibc skew only shows up when the image runs. Unset
         # AUTH_MODE fails start; the smoke opts into documented none. Keep the
-        # detached container so an immediate exit still has logs.
+        # detached container so an immediate exit still has logs. Inspect
+        # ExitCode and dump logs before rm.
         run: |
           set -e
           docker run --rm --entrypoint /usr/local/bin/prism-store prism-store:scan version
@@ -78,8 +79,10 @@ jobs:
             fi
             sleep 1
           done
+          echo "----- store smoke inspect -----"
+          docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' prism-store-smoke || true
           echo "----- store smoke logs -----"
-          docker logs prism-store-smoke 2>&1 | tail -20 || true
+          docker logs prism-store-smoke 2>&1 || true
           docker rm -f prism-store-smoke >/dev/null 2>&1 || true
           if [ -z "$ok" ]; then
             echo "::error::prism-store image failed to boot (glibc/base skew or startup error)"

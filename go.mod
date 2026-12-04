@@ -15,7 +15,7 @@ require (
 	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/coreos/go-oidc/v3 v3.20.0
-	github.com/go-jose/go-jose/v4 v4.1.4
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/knadh/koanf/parsers/yaml v1.1.0
 	github.com/marcboeker/go-duckdb/v2 v2.4.3
 	github.com/nxadm/tail v1.4.11
