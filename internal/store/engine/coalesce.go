@@ -31,7 +31,7 @@ func (e *Engine) coalesceEnabled() bool {
 	return e.cfg.LogCoalesceMaxAge > 0 || e.cfg.LogCoalesceMaxBytes > 0
 }
 
-func (e *Engine) landLogCoalesced(tenant, artifact string, body []byte) (int64, error) {
+func (e *Engine) landLogCoalesced(tenant, artifact, tmpPath string, n int64) (int64, error) {
 	key := logCoalesceKey{tenant: tenant, artifact: artifact}
 	e.coalesceMu.Lock()
 	buf := e.coalesce[key]
@@ -39,6 +39,7 @@ func (e *Engine) landLogCoalesced(tenant, artifact string, body []byte) (int64, 
 		pending := filepath.Join(e.cfg.DataDir, tenant, "logs", artifact, ".pending")
 		if err := os.MkdirAll(pending, 0o750); err != nil {
 			e.coalesceMu.Unlock()
+			_ = os.Remove(tmpPath)
 			return 0, err
 		}
 		buf = &logCoalesceBuf{dir: pending, startedAt: e.clock()}
@@ -47,11 +48,10 @@ func (e *Engine) landLogCoalesced(tenant, artifact string, body []byte) (int64, 
 	e.coalesceMu.Unlock()
 
 	chunk := filepath.Join(buf.dir, layout.SegmentName(e.clock()))
-	//nolint:gosec // G703: pending dir is under tenant/logs/<artifact>/.pending; name is SegmentName
-	if err := os.WriteFile(chunk, body, 0o600); err != nil {
+	if err := os.Rename(tmpPath, chunk); err != nil {
+		_ = os.Remove(tmpPath)
 		return 0, err
 	}
-	n := int64(len(body))
 
 	e.coalesceMu.Lock()
 	buf.paths = append(buf.paths, chunk)

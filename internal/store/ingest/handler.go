@@ -53,14 +53,20 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 		// Logs carry a variable per-format schema, so they are landed as
 		// immutable files (queried later with union_by_name) instead of
 		// being inserted into the fixed metrics hot catalog.
+		key := ingestIdempotencyKey(r)
+		if eng.RecallIngestKey(ns, key) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
 		if isLogArtifact(artifact) {
 			//nolint:contextcheck // engine.LandLogWindow manages its own DB context internally
-			landLogWindow(w, r, cfg, eng, logger, ns, artifact)
+			landLogWindow(w, r, cfg, eng, logger, ns, artifact, key)
 			return
 		}
 		if isAlertArtifact(artifact) {
 			//nolint:contextcheck // engine.LandAlertWindow is a filesystem write
-			landAlertWindow(w, r, cfg, eng, logger, ns, artifact)
+			landAlertWindow(w, r, cfg, eng, logger, ns, artifact, key)
 			return
 		}
 
@@ -87,6 +93,7 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		eng.RememberIngestKey(ns, key)
 		logger.Debug("ingested", "ns", ns, "artifact", artifact, "rows", n)
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -133,7 +140,14 @@ func classifyMetricsBody(contentType string, body io.Reader) (isDuckDB bool, str
 
 // landLogWindow persists a logs-* window as a file and writes the ingest
 // response (204 on success or empty no-op; 413 when the body is too large).
-func landLogWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact string) {
+func ingestIdempotencyKey(r *http.Request) string {
+	if v := strings.TrimSpace(r.Header.Get("Idempotency-Key")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Header.Get("X-Prism-Idempotency-Key"))
+}
+
+func landLogWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact, key string) {
 	body := http.MaxBytesReader(w, r.Body, cfg.MaxBodyBytes)
 	n, err := eng.LandLogWindow(ns, artifact, body)
 	if err != nil {
@@ -144,13 +158,14 @@ func landLogWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *eng
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	eng.RememberIngestKey(ns, key)
 	logger.Debug("landed log window", "ns", ns, "artifact", artifact, "bytes", n)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // landAlertWindow persists an alert-events window as a file and writes the
 // ingest response (204 on success or empty no-op; 413 when the body is too large).
-func landAlertWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact string) {
+func landAlertWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact, key string) {
 	body := http.MaxBytesReader(w, r.Body, cfg.MaxBodyBytes)
 	n, err := eng.LandAlertWindow(ns, artifact, body)
 	if err != nil {
@@ -161,6 +176,7 @@ func landAlertWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *e
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	eng.RememberIngestKey(ns, key)
 	logger.Debug("landed alert window", "ns", ns, "artifact", artifact, "bytes", n)
 	w.WriteHeader(http.StatusNoContent)
 }

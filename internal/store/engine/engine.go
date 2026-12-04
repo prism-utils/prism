@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/rand"
@@ -98,6 +99,9 @@ type Engine struct {
 	// exportGroup collapses overlapping hot snapshot exports for one tenant into
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
+
+	// idem remembers successful ingest keys per tenant for the hot window.
+	idem sync.Map // tenant → *idempotencyState
 }
 
 // New builds an Engine. now defaults to time.Now when nil.
@@ -265,12 +269,28 @@ func (e *Engine) LandLogWindow(tenant, artifact string, body io.Reader) (int64, 
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return 0, err
 	}
-	tmp, err := os.CreateTemp(dir, ".window-*.parquet.tmp")
+	peek := make([]byte, duckdbfile.MagicPeek)
+	nPeek, peekErr := io.ReadFull(body, peek)
+	if nPeek == 0 {
+		if peekErr == nil || errors.Is(peekErr, io.EOF) {
+			return 0, nil
+		}
+		return 0, mapBodyCopyErr(peekErr)
+	}
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) && !errors.Is(peekErr, io.ErrUnexpectedEOF) {
+		return 0, mapBodyCopyErr(peekErr)
+	}
+	peek = peek[:nPeek]
+	format := segformat.Parquet
+	if duckdbfile.HasMagic(peek) {
+		format = segformat.DuckDB
+	}
+	tmp, err := os.CreateTemp(dir, ".window-*"+format.DotExt()+".tmp")
 	if err != nil {
 		return 0, err
 	}
 	tmpPath := tmp.Name()
-	n, copyErr := io.Copy(tmp, body)
+	n, copyErr := io.Copy(tmp, io.MultiReader(bytes.NewReader(peek), body))
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
@@ -284,21 +304,12 @@ func (e *Engine) LandLogWindow(tenant, artifact string, body io.Reader) (int64, 
 		_ = os.Remove(tmpPath)
 		return 0, nil
 	}
-	bodyBytes, err := os.ReadFile(tmpPath)
-	_ = os.Remove(tmpPath)
-	if err != nil {
-		return 0, err
-	}
 	if e.coalesceEnabled() {
-		return e.landLogCoalesced(tenant, artifact, bodyBytes)
-	}
-	format := segformat.Parquet
-	if duckdbfile.HasMagic(bodyBytes) {
-		format = segformat.DuckDB
+		return e.landLogCoalesced(tenant, artifact, tmpPath, n)
 	}
 	final := filepath.Join(dir, segmentNameFormat(e.clock(), format))
-	//nolint:gosec // G703: dir is tenant/logs/<validated-artifact>; name is segmentNameFormat
-	if err := os.WriteFile(final, bodyBytes, 0o600); err != nil {
+	if err := os.Rename(tmpPath, final); err != nil {
+		_ = os.Remove(tmpPath)
 		return 0, fmt.Errorf("engine: land log window: %w", err)
 	}
 	if err := e.finishLogLand(tenant, artifact); err != nil {
@@ -345,6 +356,9 @@ func (e *Engine) FlushDue() error {
 }
 
 func (e *Engine) maybeFlushDue(tenant string) error {
+	if e.cfg.SkipInlineFlush {
+		return nil
+	}
 	e.mu.Lock()
 	due, ok := e.flushAt[tenant]
 	now := e.clock()

@@ -1,13 +1,16 @@
 package main
 
-// skipInlineFlush reports whether metrics ingest should skip maybeFlushDue.
-// Stub: always keep today's inline flush until the env mapping is wired.
+// skipInlineFlush maps INGEST_FLUSH_INLINE (default true = today's
+// maybeFlushDue on ACK) onto engine.Config.SkipInlineFlush. Jobs off always
+// keeps the inline flush so a missed window still lands L0 without a ticker.
 func skipInlineFlush(runJobs bool) bool {
-	_ = runJobs
-	return false
+	if !runJobs {
+		return false
+	}
+	return !envBool("INGEST_FLUSH_INLINE", true)
 }
 
-// ingestIdempotencyEnabled reports INGEST_IDEMPOTENCY (default off).
+// ingestIdempotencyEnabled maps INGEST_IDEMPOTENCY (default false).
 func ingestIdempotencyEnabled() bool {
-	return false
+	return envBool("INGEST_IDEMPOTENCY", false)
 }

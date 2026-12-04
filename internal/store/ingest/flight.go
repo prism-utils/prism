@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -31,11 +32,17 @@ import (
 )
 
 func serverKeepaliveEnforcement() keepalive.EnforcementPolicy {
-	return keepalive.EnforcementPolicy{}
+	return keepalive.EnforcementPolicy{
+		MinTime:             30 * time.Second,
+		PermitWithoutStream: true,
+	}
 }
 
 func serverKeepaliveParams() keepalive.ServerParameters {
-	return keepalive.ServerParameters{}
+	return keepalive.ServerParameters{
+		Time:    30 * time.Second,
+		Timeout: 10 * time.Second,
+	}
 }
 
 // FlightServer receives DoPut streams and lands Parquet or DuckDB windows via the engine.
@@ -85,7 +92,10 @@ func (s *FlightServer) Serve(ctx context.Context, addr string, ready func(bound 
 		//nolint:contextcheck // gRPC stream interceptor propagates context via ServerStream
 		mw = append(mw, flight.ServerMiddleware{Stream: flightBearerInterceptor(s.cfg.IngestToken)})
 	}
-	var grpcOpts []grpc.ServerOption
+	grpcOpts := []grpc.ServerOption{
+		grpc.KeepaliveParams(serverKeepaliveParams()),
+		grpc.KeepaliveEnforcementPolicy(serverKeepaliveEnforcement()),
+	}
 	if s.tls != nil {
 		tlsCfg, err := s.tls.Build()
 		if err != nil {

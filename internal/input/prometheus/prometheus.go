@@ -16,6 +16,7 @@ import (
 
 	"github.com/prism-utils/prism/internal/component"
 	"github.com/prism-utils/prism/internal/data"
+	"github.com/prism-utils/prism/internal/httpx"
 	"github.com/prism-utils/prism/internal/tlsconf"
 )
 
@@ -181,15 +182,20 @@ func (in *Input) Start(ctx context.Context, _ component.Host) error {
 		if err != nil {
 			return fmt.Errorf("input/prometheus: tls: %w", err)
 		}
-		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+		client.Transport = httpx.ClientTransport(tlsCfg)
 	}
 	in.client = client
 	go in.loop(ctx)
 	return nil
 }
 
-// Shutdown is a no-op; the loop stops on ctx cancellation.
-func (in *Input) Shutdown(context.Context) error { return nil }
+// Shutdown releases idle HTTP connections; the scrape loop stops on ctx cancel.
+func (in *Input) Shutdown(context.Context) error {
+	if in.client != nil {
+		in.client.CloseIdleConnections()
+	}
+	return nil
+}
 
 func (in *Input) loop(ctx context.Context) {
 	defer close(in.batches)

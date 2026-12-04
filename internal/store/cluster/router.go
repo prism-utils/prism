@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,24 +17,44 @@ import (
 )
 
 const (
-	proxyDialTimeout        = 10 * time.Second
-	proxyResponseHeaderWait = 30 * time.Second
-	proxyIdleConnTimeout    = 90 * time.Second
+	proxyDialTimeout                  = 10 * time.Second
+	proxyKeepAlive                    = 30 * time.Second
+	defaultProxyResponseHeaderTimeout = 150 * time.Second
+	proxyIdleConnTimeout              = 90 * time.Second
+	proxyMaxIdleConns                 = 100
+	proxyMaxIdleConnsPerHost          = 64
 )
 
 // Router forwards query requests to the client that owns the tenant namespace.
 type Router struct {
-	clients map[string]*url.URL
-	proxies map[string]*httputil.ReverseProxy
-	mu      sync.Mutex
+	clients       map[string]*url.URL
+	proxies       map[string]*httputil.ReverseProxy
+	headerTimeout time.Duration
+	mu            sync.Mutex
 }
 
 // NewRouter builds a coordinator router from a tenant-to-base-URL map.
 func NewRouter(clients map[string]*url.URL) *Router {
 	return &Router{
-		clients: clients,
-		proxies: make(map[string]*httputil.ReverseProxy),
+		clients:       clients,
+		proxies:       make(map[string]*httputil.ReverseProxy),
+		headerTimeout: proxyResponseHeaderTimeout(),
 	}
+}
+
+func proxyResponseHeaderTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CLUSTER_PROXY_RESPONSE_HEADER_TIMEOUT"))
+	if raw == "" {
+		return defaultProxyResponseHeaderTimeout
+	}
+	if raw == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return defaultProxyResponseHeaderTimeout
+	}
+	return d
 }
 
 // NewServeMux registers health endpoints and the query route for cluster mode.
@@ -94,9 +116,12 @@ func (r *Router) proxyFor(target *url.URL) *httputil.ReverseProxy {
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   proxyDialTimeout,
-			KeepAlive: proxyDialTimeout,
+			KeepAlive: proxyKeepAlive,
 		}).DialContext,
-		ResponseHeaderTimeout: proxyResponseHeaderWait,
+		MaxIdleConns:          proxyMaxIdleConns,
+		MaxIdleConnsPerHost:   proxyMaxIdleConnsPerHost,
+		ForceAttemptHTTP2:     false,
+		ResponseHeaderTimeout: r.headerTimeout,
 		IdleConnTimeout:       proxyIdleConnTimeout,
 	}
 	base := *target
