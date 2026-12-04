@@ -143,7 +143,7 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 	// replica serves the writer's snapshot as-is and never writes here.
 	if h.cfg.RunJobs && h.eng != nil {
 		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to the sandbox query below.
-		if err := h.eng.ExportHotSnapshot(ns); err != nil {
+		if err := exportHotSnapshot(h.eng, ns); err != nil {
 			h.logger.Error("promql hot snapshot", "ns", ns, "err", err)
 			h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
 			return
@@ -167,6 +167,8 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		MemoryLimit: h.cfg.MemoryLimit,
 		Threads:     h.cfg.Threads,
 		ColdDir:     h.cfg.ColdDir,
+		PoolMode:    h.cfg.SandboxPoolMode,
+		onOpen:      h.cfg.onSandboxOpen,
 	})
 	if err != nil {
 		if apiErr := execErrorIfCtx(ctx, err); apiErr != nil {

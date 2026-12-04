@@ -74,6 +74,14 @@ type SQLConfig struct {
 	// MaterializationNames are sandbox views mat_<name> bound from
 	// materializations/<name>/ (never raw tiers or hot).
 	MaterializationNames []string
+	// SkipQuerySnapshot skips ExportHotSnapshot when a snapshot mtime is still
+	// within HotSnapshotAge. Default false is today's always-export path.
+	SkipQuerySnapshot bool
+	// HotSnapshotAge is the freshness window for SkipQuerySnapshot. Zero means 15s.
+	HotSnapshotAge time.Duration
+	// SandboxPoolMode is off (default) or bootstrap. /sql never reuses a locked conn.
+	SandboxPoolMode string
+	onSandboxOpen   func()
 }
 
 // SQLRoutePattern returns the ServeMux pattern for POST /{ns}/sql.
@@ -210,7 +218,7 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 		// hot-only-empty tenants return zero rows rather than a misleading 400.
 		if cfg.RunJobs {
 			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
-			if err := eng.ExportHotSnapshot(ns); err != nil {
+			if err := exportHotSnapshot(eng, ns); err != nil {
 				logger.Error("sql hot snapshot", "ns", ns, "err", err)
 				http.Error(w, "query failed", http.StatusInternalServerError)
 				return
@@ -242,6 +250,9 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 			Threads:     cfg.Threads,
 			MatNames:    cfg.MaterializationNames,
 			ColdDir:     cfg.ColdDir,
+			UserSQL:     req.SQL,
+			PoolMode:    cfg.SandboxPoolMode,
+			onOpen:      cfg.onSandboxOpen,
 		})
 		if err != nil {
 			writeSQLErr(w, ctx, err, logger, ns, "sql sandbox")
@@ -331,7 +342,7 @@ func prepareSandboxConn(ctx context.Context, tenantRoot string, opts *metricsOpe
 		return nil, nil, wrapSandboxErr(err)
 	}
 	cleanup = withPinnedCleanup(cleanup, pins)
-	logFiles, err := listLogSegmentFiles(tenantRoot, limits.ColdDir)
+	logFiles, err := listLogSegments(tenantRoot, limits.ColdDir)
 	if err != nil {
 		cleanup()
 		return nil, nil, wrapSandboxErr(err)
@@ -510,6 +521,9 @@ func queryJSON(ctx context.Context, conn *sql.Conn, userSQL string, rowCap int) 
 }
 
 func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
+	if limits.onOpen != nil {
+		limits.onOpen()
+	}
 	connector, err := duckdb.NewConnector(":memory:", nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("query: duckdb connector: %w", err)
@@ -545,6 +559,9 @@ type sandboxLimits struct {
 	Threads     int
 	MatNames    []string
 	ColdDir     string
+	UserSQL     string
+	PoolMode    string
+	onOpen      func()
 }
 
 func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {

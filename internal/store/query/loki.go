@@ -36,6 +36,9 @@ type LokiConfig struct {
 	// explicit time range to files within now-lookback (cold history still
 	// reachable when start/end cover it).
 	RecentLookback time.Duration
+	// LogsBloomPrune drops files whose message bloom cannot contain a |= needle.
+	// Default false. Missing blooms still scan (fail open). Never prunes regexp.
+	LogsBloomPrune bool
 }
 
 // Validate reports configuration errors with the offending field named.
