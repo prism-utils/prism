@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/prism-utils/prism/internal/store/layout"
@@ -14,10 +16,6 @@ import (
 
 // metricsFileBounds reads ingest-time bounds for one on-disk metrics segment.
 var metricsFileBounds = metricsmeta.FileBounds
-
-// InvalidateMetricsMetaCache drops cached metrics file metadata for one tenant
-// root (or all when empty).
-func InvalidateMetricsMetaCache(absTenantRoot string) {}
 
 // metricsOpenOpts selects which metrics files a sandbox or structured query opens.
 type metricsOpenOpts struct {
@@ -31,13 +29,143 @@ type metricsOpenOpts struct {
 
 // metricsFileMeta is one hot or tier segment the planners may open.
 type metricsFileMeta struct {
-	Path    string
-	MinTsNs int64
-	MaxTsNs int64
-	hot     bool
+	Path          string
+	MinTsNs       int64
+	MaxTsNs       int64
+	bytes         int64
+	mtimeNs       int64
+	hot           bool
+	unknownBounds bool
 }
 
 const autoHotSkew = time.Minute
+
+type metricsCacheEntry struct {
+	files   []metricsFileMeta
+	version uint64
+}
+
+type hotBoundsEntry struct {
+	minNs int64
+	maxNs int64
+	ok    bool
+}
+
+// metricsFileMetaCache is a process-local cache of metrics file metadata per tenant root.
+type metricsFileMetaCache struct {
+	mu     sync.Mutex
+	byRoot map[string]metricsCacheEntry
+	hot    map[string]hotBoundsEntry
+}
+
+var globalMetricsMetaCache = &metricsFileMetaCache{
+	byRoot: map[string]metricsCacheEntry{},
+	hot:    map[string]hotBoundsEntry{},
+}
+
+// InvalidateMetricsMetaCache drops cached metrics file metadata for one tenant
+// root (or all when empty).
+func InvalidateMetricsMetaCache(absTenantRoot string) {
+	globalMetricsMetaCache.mu.Lock()
+	defer globalMetricsMetaCache.mu.Unlock()
+	if absTenantRoot == "" {
+		globalMetricsMetaCache.byRoot = map[string]metricsCacheEntry{}
+		globalMetricsMetaCache.hot = map[string]hotBoundsEntry{}
+		return
+	}
+	root := filepath.Clean(absTenantRoot)
+	keys := []string{root, absTenantRoot}
+	if abs, err := filepath.Abs(root); err == nil {
+		keys = append(keys, abs)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			keys = append(keys, resolved)
+		}
+	}
+	for k := range globalMetricsMetaCache.byRoot {
+		for _, key := range keys {
+			clean := filepath.Clean(key)
+			if k == clean || strings.HasPrefix(k, clean+"\x00") {
+				delete(globalMetricsMetaCache.byRoot, k)
+				break
+			}
+		}
+	}
+	for k := range globalMetricsMetaCache.hot {
+		for _, key := range keys {
+			clean := filepath.Clean(key)
+			if k == clean || strings.HasPrefix(k, clean+"\x00") || strings.HasPrefix(k, clean+"/") {
+				delete(globalMetricsMetaCache.hot, k)
+				break
+			}
+		}
+	}
+}
+
+func (c *metricsFileMetaCache) getOrScan(ctx context.Context, absTenantRoot, coldDir string) ([]metricsFileMeta, error) {
+	root := filepath.Clean(absTenantRoot)
+	cacheKey := root + "\x00" + coldDir
+	dataDir := filepath.Dir(root)
+	tenant := filepath.Base(root)
+	gen, err := metricsmeta.ReadGeneration(dataDir, tenant)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if e, ok := c.byRoot[cacheKey]; ok && e.version == gen {
+		out := append([]metricsFileMeta(nil), e.files...)
+		c.mu.Unlock()
+		return out, nil
+	}
+	c.mu.Unlock()
+
+	files, err := listMetricsFiles(ctx, absTenantRoot, coldDir)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.byRoot[cacheKey] = metricsCacheEntry{files: files, version: gen}
+	out := append([]metricsFileMeta(nil), files...)
+	c.mu.Unlock()
+	return out, nil
+}
+
+func hotBoundsCacheKey(path string, fi os.FileInfo) string {
+	size := fi.Size()
+	mtimeNs := fi.ModTime().UnixNano()
+	var dev, ino uint64
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		dev = uint64(st.Dev) //nolint:unconvert // Stat_t.Dev width varies by GOARCH
+		ino = uint64(st.Ino) //nolint:unconvert // Stat_t.Ino width varies by GOARCH
+	}
+	return fmt.Sprintf("%s\x00%d\x00%d\x00%d\x00%d", filepath.Clean(path), size, mtimeNs, dev, ino)
+}
+
+func (c *metricsFileMetaCache) hotBounds(ctx context.Context, f metricsFileMeta) (minNs, maxNs int64, ok bool) {
+	fi, err := os.Stat(f.Path) //nolint:gosec // G703: path already tenant-validated
+	if err != nil {
+		return 0, 0, false
+	}
+	key := hotBoundsCacheKey(f.Path, fi)
+	c.mu.Lock()
+	if e, hit := c.hot[key]; hit {
+		c.mu.Unlock()
+		return e.minNs, e.maxNs, e.ok
+	}
+	c.mu.Unlock()
+
+	if f.bytes == fi.Size() && f.mtimeNs == fi.ModTime().UnixNano() && !f.unknownBounds {
+		c.mu.Lock()
+		c.hot[key] = hotBoundsEntry{minNs: f.MinTsNs, maxNs: f.MaxTsNs, ok: true}
+		c.mu.Unlock()
+		return f.MinTsNs, f.MaxTsNs, true
+	}
+
+	minNs, maxNs, ok = metricsFileBounds(ctx, f.Path)
+	c.mu.Lock()
+	c.hot[key] = hotBoundsEntry{minNs: minNs, maxNs: maxNs, ok: ok}
+	c.mu.Unlock()
+	return minNs, maxNs, ok
+}
 
 func collectMetricsSources(ctx context.Context, tenantRoot string, opts *metricsOpenOpts) ([]metricsSource, error) {
 	if opts == nil {
@@ -52,7 +180,7 @@ func collectMetricsSources(ctx context.Context, tenantRoot string, opts *metrics
 	}
 	absRoot = filepath.Clean(absRoot)
 
-	files, err := listMetricsFiles(ctx, absRoot, opts.ColdDir)
+	files, err := globalMetricsMetaCache.getOrScan(ctx, absRoot, opts.ColdDir)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +189,11 @@ func collectMetricsSources(ctx context.Context, tenantRoot string, opts *metrics
 	var hot, cold []metricsFileMeta
 	for _, f := range files {
 		if f.hot {
-			if minNs, maxNs, ok := metricsFileBounds(ctx, f.Path); ok {
+			if minNs, maxNs, ok := globalMetricsMetaCache.hotBounds(ctx, f); ok {
 				f.MinTsNs, f.MaxTsNs = minNs, maxNs
+				f.unknownBounds = false
+			} else {
+				f.unknownBounds = true
 			}
 			hot = append(hot, f)
 		} else {
@@ -106,11 +237,12 @@ func ensureHotFiles(ctx context.Context, absRoot string, files []metricsFileMeta
 		if _, dup := seen[slash]; dup {
 			continue
 		}
-		minNs, maxNs, bounded := metricsFileBounds(ctx, p)
-		if !bounded {
-			continue
+		meta := metricsFileMeta{Path: p, hot: true, unknownBounds: true}
+		minNs, maxNs, ok := globalMetricsMetaCache.hotBounds(ctx, meta)
+		if ok {
+			meta.MinTsNs, meta.MaxTsNs, meta.unknownBounds = minNs, maxNs, false
 		}
-		files = append(files, metricsFileMeta{Path: p, MinTsNs: minNs, MaxTsNs: maxNs, hot: true})
+		files = append(files, meta)
 	}
 	return files
 }
@@ -166,6 +298,10 @@ func filterMetricsFiles(files []metricsFileMeta, startNs, endNs int64) []metrics
 	}
 	out := make([]metricsFileMeta, 0, len(files))
 	for _, f := range files {
+		if f.unknownBounds {
+			out = append(out, f)
+			continue
+		}
 		if f.MaxTsNs < startNs || f.MinTsNs >= endNs {
 			continue
 		}
@@ -218,6 +354,8 @@ func manifestToMetricsFiles(dataDir, coldDir, tenant string, m metricsmeta.Manif
 			Path:    abs,
 			MinTsNs: f.MinTsNs,
 			MaxTsNs: f.MaxTsNs,
+			bytes:   f.Bytes,
+			mtimeNs: f.MtimeNs,
 			hot:     isHotRel(f.Path),
 		})
 	}
@@ -242,11 +380,18 @@ func scanMetricsFiles(ctx context.Context, dataDir, coldDir, tenant string) ([]m
 		if !ok {
 			continue
 		}
+		fi, err := os.Stat(p) //nolint:gosec // G703: path validated inside tenant roots
+		if err != nil {
+			continue
+		}
 		minNs, maxNs, bounded := metricsFileBounds(ctx, p)
 		if !bounded {
 			continue
 		}
-		out = append(out, metricsFileMeta{Path: p, MinTsNs: minNs, MaxTsNs: maxNs, hot: true})
+		out = append(out, metricsFileMeta{
+			Path: p, MinTsNs: minNs, MaxTsNs: maxNs, bytes: fi.Size(),
+			mtimeNs: fi.ModTime().UnixNano(), hot: true,
+		})
 	}
 	appendTier := func(root string, minTier int) error {
 		for tier := minTier; tier < maxTier; tier++ {
@@ -278,11 +423,18 @@ func scanMetricsFiles(ctx context.Context, dataDir, coldDir, tenant string) ([]m
 				if !ok {
 					continue
 				}
+				fi, err := os.Stat(p) //nolint:gosec // G703: path validated inside tenant roots
+				if err != nil {
+					continue
+				}
 				minNs, maxNs, bounded := metricsFileBounds(ctx, p)
 				if !bounded {
 					continue
 				}
-				out = append(out, metricsFileMeta{Path: p, MinTsNs: minNs, MaxTsNs: maxNs})
+				out = append(out, metricsFileMeta{
+					Path: p, MinTsNs: minNs, MaxTsNs: maxNs, bytes: fi.Size(),
+					mtimeNs: fi.ModTime().UnixNano(),
+				})
 			}
 		}
 		return nil
