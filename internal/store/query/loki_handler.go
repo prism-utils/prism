@@ -203,6 +203,16 @@ func (h *lokiHandler) handleLabelValues(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, apiErr)
 		return
 	}
+	if name == lokiJobLabel || (logmeta.IsIndexedLabel(name) && selectorAllowsLabelIndex(q)) {
+		vals, ok, done := h.labelValuesFromIndexFast(w, r, name) //nolint:contextcheck // index read has no request-scoped DB handle
+		if done {
+			return
+		}
+		if ok {
+			h.writeSuccess(w, vals)
+			return
+		}
+	}
 	h.withSandbox(w, r, startNs, endNs, true, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
 		if name == lokiJobLabel {
 			return []string{lokiJobValue}, nil
@@ -217,6 +227,38 @@ func (h *lokiHandler) handleLabelValues(w http.ResponseWriter, r *http.Request) 
 		}
 		return values, nil
 	})
+}
+
+func (h *lokiHandler) resolveLokiTenant(w http.ResponseWriter, r *http.Request) (ns string, ok bool) {
+	ns = r.PathValue("ns")
+	if !storeingest.ValidateTenant(ns) {
+		http.Error(w, storetenant.UnknownTenantBody, http.StatusNotFound)
+		return "", false
+	}
+	if _, err := resolveSandboxTenantRoot(h.cfg.DataDir, filepath.Join(h.cfg.DataDir, ns)); err != nil {
+		if !errors.Is(err, errUnknownTenant) {
+			h.log().Error("loki tenant root", "ns", ns, "err", err)
+		}
+		http.Error(w, storetenant.UnknownTenantBody, http.StatusNotFound)
+		return "", false
+	}
+	return ns, true
+}
+
+func (h *lokiHandler) labelValuesFromIndexFast(w http.ResponseWriter, r *http.Request, name string) (vals []string, ok bool, done bool) {
+	if _, ok := h.resolveLokiTenant(w, r); !ok {
+		return nil, false, true
+	}
+	if name == lokiJobLabel {
+		return []string{lokiJobValue}, true, false
+	}
+	ns := r.PathValue("ns")
+	vals, err := labelValuesFromIndex(h.cfg.DataDir, ns, name, h.cfg.MaxEntries)
+	if err != nil {
+		h.log().Error("loki label values index", "ns", ns, "err", err)
+		return nil, false, false
+	}
+	return vals, true, false
 }
 
 // withSandbox validates the tenant, opens the hardened per-request DuckDB

@@ -42,5 +42,16 @@ func selectorAllowsLabelIndex(q *logQLQuery) bool {
 	if q == nil {
 		return true
 	}
-	return len(q.matchers) == 0 && len(q.filters) == 0
+	if len(q.filters) != 0 {
+		return false
+	}
+	if len(q.matchers) == 0 {
+		return true
+	}
+	for _, m := range q.matchers {
+		if m.label != lokiJobLabel || !m.matches(lokiJobValue) {
+			return false
+		}
+	}
+	return true
 }
