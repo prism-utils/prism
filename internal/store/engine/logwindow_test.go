@@ -35,6 +35,47 @@ func TestLandLogWindowEmptyIsNoop(t *testing.T) {
 	}
 }
 
+func TestLandLogWindowDuckDBMagicUsesDuckDBExt(t *testing.T) {
+	dir, e := newLogEngine(t)
+	payload := make([]byte, 24)
+	copy(payload[8:], []byte("DUCK"))
+	copy(payload[12:], []byte("window-body"))
+	n, err := e.LandLogWindow("team-a", "logs-summary", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("land: %v", err)
+	}
+	if n != int64(len(payload)) {
+		t.Fatalf("bytes = %d, want %d", n, len(payload))
+	}
+	parquet, _ := filepath.Glob(filepath.Join(dir, "team-a", "logs", "logs-summary", "*.parquet"))
+	if len(parquet) != 0 {
+		t.Fatalf("duckdb magic landed parquet: %v", parquet)
+	}
+	glob := filepath.Join(dir, "team-a", "logs", "logs-summary", "*.duckdb")
+	m, _ := filepath.Glob(glob)
+	if len(m) != 1 {
+		t.Fatalf("want exactly 1 .duckdb file, got %v", m)
+	}
+	got, err := os.ReadFile(m[0])
+	if err != nil {
+		t.Fatalf("read landed: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("landed content = %q, want %q", got, payload)
+	}
+}
+
+func TestLandLogWindowNoTmpAfterSuccess(t *testing.T) {
+	dir, e := newLogEngine(t)
+	if _, err := e.LandLogWindow("team-a", "logs-summary", strings.NewReader("PAR1-window")); err != nil {
+		t.Fatalf("land: %v", err)
+	}
+	tmp, _ := filepath.Glob(filepath.Join(dir, "team-a", "logs", "logs-summary", "*.tmp"))
+	if len(tmp) != 0 {
+		t.Fatalf("success left tmp files: %v", tmp)
+	}
+}
+
 func TestLandLogWindowWritesFile(t *testing.T) {
 	dir, e := newLogEngine(t)
 	payload := []byte("PAR1-nonempty-window-bytes")

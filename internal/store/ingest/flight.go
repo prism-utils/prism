@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -28,6 +29,14 @@ import (
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/tlsconf"
 )
+
+func serverKeepaliveEnforcement() keepalive.EnforcementPolicy {
+	return keepalive.EnforcementPolicy{}
+}
+
+func serverKeepaliveParams() keepalive.ServerParameters {
+	return keepalive.ServerParameters{}
+}
 
 // FlightServer receives DoPut streams and lands Parquet or DuckDB windows via the engine.
 type FlightServer struct {

@@ -67,6 +67,15 @@ type Config struct {
 	HotSegmentFormat     segformat.Format // parquet (default) or duckdb
 	MergeSegmentFormat   segformat.Format // parquet (default) or duckdb for L0 flush
 	DuckDBStorageVersion string           // STORAGE_VERSION for created .duckdb files
+	// SkipInlineFlush, when true, leaves overdue L0 COPY to the flush ticker
+	// instead of running it on the ingest ACK path. Zero value keeps today's
+	// maybeFlushDue-before-INSERT behavior. Callers with no background ticker
+	// must leave this false so a missed window still flushes on ingest.
+	SkipInlineFlush bool
+	// EnableIdempotency, when true, records successful ingest keys per tenant
+	// for the hot window so a replay with the same key skips a second INSERT
+	// or land. Zero value keeps insert-always.
+	EnableIdempotency bool
 }
 
 // Engine manages lazy-open DuckDB databases per tenant namespace.

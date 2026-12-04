@@ -69,6 +69,54 @@ func TestScrape_EmitsExpositionLines(t *testing.T) {
 	}
 }
 
+func TestStart_TLSTransportKeepsPooling(t *testing.T) {
+	in := newInput(t, []string{"http://127.0.0.1:1/metrics"}, "1h")
+	in.tls = &TLSConfig{InsecureSkipVerify: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := in.Start(ctx, nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = in.Shutdown(context.Background())
+		for range in.Batches() {
+		}
+	})
+	tr, ok := in.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport type %T, want *http.Transport", in.client.Transport)
+	}
+	if tr.MaxIdleConnsPerHost <= 2 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want > 2", tr.MaxIdleConnsPerHost)
+	}
+	if tr.IdleConnTimeout <= 0 {
+		t.Fatalf("IdleConnTimeout = %s, want > 0", tr.IdleConnTimeout)
+	}
+	if tr.ForceAttemptHTTP2 {
+		t.Fatal("ForceAttemptHTTP2 = true, want false")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.ClientSessionCache == nil {
+		t.Fatal("TLS ClientSessionCache must be set")
+	}
+}
+
+func TestShutdown_ClosesIdleConnections(t *testing.T) {
+	in := newInput(t, []string{"http://127.0.0.1:1/metrics"}, "1h")
+	in.tls = &TLSConfig{InsecureSkipVerify: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := in.Start(ctx, nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := in.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	cancel()
+	for range in.Batches() {
+	}
+}
+
 func TestValidate_Errors(t *testing.T) {
 	if err := (&Config{}).Validate(); err == nil {
 		t.Fatal("no targets should be invalid")

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/prism-utils/prism/internal/component"
 	"github.com/prism-utils/prism/internal/data"
@@ -30,6 +31,10 @@ import (
 
 // Type is the config identifier for this output.
 const Type = "flight"
+
+func clientKeepalive() keepalive.ClientParameters {
+	return keepalive.ClientParameters{}
+}
 
 // Config configures the flight output.
 type Config struct {
