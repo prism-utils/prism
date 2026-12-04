@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
@@ -109,7 +110,7 @@ func TestMetricsSandboxViewReadsPinnedHotParquet(t *testing.T) {
 	}
 }
 
-func TestMetricsSandboxPinsAreUniquePerConn(t *testing.T) {
+func TestMetricsSandboxPinsShareOneInode(t *testing.T) {
 	ctx := context.Background()
 	tenantRoot, hotDir := newHotTenant(t)
 	writeMultiRowGroupHotParquet(t, filepath.Join(hotDir, "current.parquet"), 4)
@@ -126,11 +127,104 @@ func TestMetricsSandboxPinsAreUniquePerConn(t *testing.T) {
 	defer cleanup2()
 
 	pins := listHotPins(t, hotDir)
-	if len(pins) != 2 {
-		t.Fatalf("hot pins = %v, want two unique siblings", pins)
+	if len(pins) != 1 {
+		t.Fatalf("hot pins = %v, want one shared sibling", pins)
 	}
-	if pins[0] == pins[1] {
-		t.Fatalf("pin names must differ: %v", pins)
+}
+
+func TestHotSnapshotPinCacheSharesCopyPath(t *testing.T) {
+	_, hotDir := newHotTenant(t)
+	src := filepath.Join(hotDir, "current.parquet")
+	writeMultiRowGroupHotParquet(t, src, 4)
+	if err := os.Chmod(hotDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hotDir, 0o750) })
+
+	var extra1, extra2 string
+	var p1, p2 string
+	var err1, err2 error
+	started := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-started
+		p1, err1 = pinHotSnapshotFile(src, &extra1)
+	}()
+	go func() {
+		defer wg.Done()
+		<-started
+		p2, err2 = pinHotSnapshotFile(src, &extra2)
+	}()
+	close(started)
+	wg.Wait()
+	if err1 != nil {
+		t.Fatalf("pin 1: %v", err1)
+	}
+	if err2 != nil {
+		t.Fatalf("pin 2: %v", err2)
+	}
+	t.Cleanup(func() {
+		removePin(p1)
+		if p2 != p1 {
+			removePin(p2)
+		}
+		if extra1 != "" {
+			_ = os.RemoveAll(extra1)
+		}
+		if extra2 != "" && extra2 != extra1 {
+			_ = os.RemoveAll(extra2)
+		}
+	})
+	if p1 != p2 {
+		t.Fatalf("concurrent pins of the same inode got %q and %q, want one shared copy", p1, p2)
+	}
+}
+
+func TestHotSnapshotPinCacheDoesNotReuseReplacedInode(t *testing.T) {
+	_, hotDir := newHotTenant(t)
+	src := filepath.Join(hotDir, "current.parquet")
+	writeMultiRowGroupHotParquet(t, src, 8)
+	var extra1 string
+	p1, err := pinHotSnapshotFile(src, &extra1)
+	if err != nil {
+		t.Fatalf("pin 1: %v", err)
+	}
+	t.Cleanup(func() {
+		removePin(p1)
+		if extra1 != "" {
+			_ = os.RemoveAll(extra1)
+		}
+	})
+
+	empty := filepath.Join(t.TempDir(), "empty.parquet")
+	writeEmptyHotParquet(t, empty)
+	if err := os.Rename(empty, src); err != nil {
+		t.Fatalf("replace current.parquet: %v", err)
+	}
+
+	var extra2 string
+	p2, err := pinHotSnapshotFile(src, &extra2)
+	if err != nil {
+		t.Fatalf("pin 2: %v", err)
+	}
+	t.Cleanup(func() {
+		removePin(p2)
+		if extra2 != "" && extra2 != extra1 {
+			_ = os.RemoveAll(extra2)
+		}
+	})
+	info1, err := os.Stat(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info2, err := os.Stat(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(info1, info2) {
+		t.Fatal("replaced current.parquet must not share the previous pin inode")
 	}
 }
 

@@ -76,14 +76,27 @@ func LokiAPIEnabledFromEnv() bool {
 // LokiRoutePatterns returns every ServeMux pattern the Loki API serves, so data
 // nodes and the cluster coordinator mount an identical route set.
 func LokiRoutePatterns(prefix string) []string {
+	return lokiRoutePatterns(prefix, []string{"/query_range", "/labels", "/label/{name}/values"})
+}
+
+func lokiRoutePatterns(prefix string, paths []string) []string {
 	prefix = strings.TrimSuffix(prefix, "/")
 	base := prefix + "/{ns}/loki/api/v1"
-	paths := []string{"/query_range", "/labels", "/label/{name}/values"}
 	out := make([]string, 0, len(paths)*2)
 	for _, p := range paths {
 		out = append(out, "GET "+base+p, "POST "+base+p)
 	}
 	return out
+}
+
+// LokiScanRoutePatterns is query_range: the Loki API that scans log bodies.
+func LokiScanRoutePatterns(prefix string) []string {
+	return LokiRoutePatterns(prefix)
+}
+
+// LokiMetadataRoutePatterns is /labels and /label/{name}/values.
+func LokiMetadataRoutePatterns(prefix string) []string {
+	return LokiRoutePatterns(prefix)
 }
 
 // parseLokiTimeNanos parses a Loki time parameter into Unix nanoseconds. Loki

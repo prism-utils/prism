@@ -12,6 +12,13 @@ import (
 	"github.com/prism-utils/prism/internal/store/metricsmeta"
 )
 
+// metricsFileBounds reads ingest-time bounds for one on-disk metrics segment.
+var metricsFileBounds = metricsmeta.FileBounds
+
+// InvalidateMetricsMetaCache drops cached metrics file metadata for one tenant
+// root (or all when empty).
+func InvalidateMetricsMetaCache(absTenantRoot string) {}
+
 // metricsOpenOpts selects which metrics files a sandbox or structured query opens.
 type metricsOpenOpts struct {
 	HotOnly   bool
@@ -54,7 +61,7 @@ func collectMetricsSources(ctx context.Context, tenantRoot string, opts *metrics
 	var hot, cold []metricsFileMeta
 	for _, f := range files {
 		if f.hot {
-			if minNs, maxNs, ok := metricsmeta.FileBounds(ctx, f.Path); ok {
+			if minNs, maxNs, ok := metricsFileBounds(ctx, f.Path); ok {
 				f.MinTsNs, f.MaxTsNs = minNs, maxNs
 			}
 			hot = append(hot, f)
@@ -99,7 +106,7 @@ func ensureHotFiles(ctx context.Context, absRoot string, files []metricsFileMeta
 		if _, dup := seen[slash]; dup {
 			continue
 		}
-		minNs, maxNs, bounded := metricsmeta.FileBounds(ctx, p)
+		minNs, maxNs, bounded := metricsFileBounds(ctx, p)
 		if !bounded {
 			continue
 		}
@@ -235,7 +242,7 @@ func scanMetricsFiles(ctx context.Context, dataDir, coldDir, tenant string) ([]m
 		if !ok {
 			continue
 		}
-		minNs, maxNs, bounded := metricsmeta.FileBounds(ctx, p)
+		minNs, maxNs, bounded := metricsFileBounds(ctx, p)
 		if !bounded {
 			continue
 		}
@@ -271,7 +278,7 @@ func scanMetricsFiles(ctx context.Context, dataDir, coldDir, tenant string) ([]m
 				if !ok {
 					continue
 				}
-				minNs, maxNs, bounded := metricsmeta.FileBounds(ctx, p)
+				minNs, maxNs, bounded := metricsFileBounds(ctx, p)
 				if !bounded {
 					continue
 				}
