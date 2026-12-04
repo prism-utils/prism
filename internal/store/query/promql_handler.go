@@ -20,6 +20,7 @@ import (
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
+	"github.com/prism-utils/prism/internal/store/metricsmeta"
 	storetenant "github.com/prism-utils/prism/internal/store/tenant"
 )
 
@@ -71,6 +72,8 @@ type promQLHandler struct {
 	eng    *engine.Engine
 	qeng   *promql.Engine
 	logger *slog.Logger
+	flight *queryFlight
+	cache  *resultCache
 }
 
 // PromQLHandler returns an http.Handler that serves the Prometheus API surface
@@ -88,7 +91,15 @@ func PromQLHandler(cfg *PromQLConfig, eng *engine.Engine, logger *slog.Logger) h
 	if err := c.Validate(); err != nil && logger != nil {
 		logger.Warn("promql config invalid after defaults", "err", err)
 	}
-	h := &promQLHandler{cfg: &c, eng: eng, qeng: newPromQLEngine(&c, logger), logger: logger}
+	applyPromQLPerfEnv(&c)
+	h := &promQLHandler{
+		cfg:    &c,
+		eng:    eng,
+		qeng:   newPromQLEngine(&c, logger),
+		logger: logger,
+		flight: newQueryFlight(),
+		cache:  newResultCache(),
+	}
 	return http.HandlerFunc(h.serve)
 }
 
@@ -139,50 +150,58 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		return
 	}
 
-	// A writer flushes fresh hot rows so its own reads are current; a read-only
-	// replica serves the writer's snapshot as-is and never writes here.
-	if h.cfg.RunJobs && h.eng != nil {
+	key := h.queryKey(ns, r)
+	if h.cfg.ResultCache {
+		if data, ok := h.cache.get(key, time.Now()); ok {
+			h.writeSuccess(w, data)
+			return
+		}
+	}
+
+	run := func(runCtx context.Context) (any, *apiError) {
 		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to the sandbox query below.
-		if err := exportHotSnapshot(h.eng, ns); err != nil {
+		if err := maybeExportHotSnapshot(h.cfg.RunJobs, h.cfg.SkipQuerySnapshot, h.cfg.HotSnapshotAge, h.cfg.DataDir, ns, h.eng); err != nil {
 			h.logger.Error("promql hot snapshot", "ns", ns, "err", err)
-			h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
-			return
+			return nil, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"}
 		}
-		if err := ctx.Err(); err != nil {
-			h.writeError(w, execError(err))
-			return
+		if err := runCtx.Err(); err != nil {
+			return nil, execError(err)
 		}
+		openStart, openEnd := promQLOpenWindow(r, h.cfg.LookbackDelta)
+		opts := &metricsOpenOpts{
+			HotOnly:   h.cfg.HotOnly || wantsHotOnly(r),
+			Start:     openStart,
+			End:       openEnd,
+			HotWindow: h.cfg.HotWindow,
+		}
+		conn, cleanup, err := prepareMetricsSandbox(runCtx, absRoot, opts, sandboxLimits{
+			MemoryLimit: h.cfg.MemoryLimit,
+			Threads:     h.cfg.Threads,
+			ColdDir:     h.cfg.ColdDir,
+			opts: &sandboxOpts{
+				PoolMode: h.cfg.SandboxPoolMode,
+				onOpen:   h.cfg.onSandboxOpen,
+			},
+		})
+		if err != nil {
+			if apiErr := execErrorIfCtx(runCtx, err); apiErr != nil {
+				return nil, apiErr
+			}
+			h.logger.Error("promql sandbox", "ns", ns, "err", err)
+			return nil, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"}
+		}
+		defer cleanup()
+		q := &sandboxQueryable{conn: conn, view: sandboxMetricsView, maxSamples: h.cfg.MaxSamples}
+		return fn(runCtx, q)
 	}
 
-	// hot_only can only tighten scope: a request may force the hot snapshot, but
-	// cannot widen a store that is already globally hot-only.
-	openStart, openEnd := promQLOpenWindow(r, h.cfg.LookbackDelta)
-	opts := &metricsOpenOpts{
-		HotOnly:   h.cfg.HotOnly || wantsHotOnly(r),
-		Start:     openStart,
-		End:       openEnd,
-		HotWindow: h.cfg.HotWindow,
+	var data any
+	var apiErr *apiError
+	if h.cfg.DisableSingleflight {
+		data, apiErr = run(ctx)
+	} else {
+		data, apiErr = h.flight.do(ctx, key, h.cfg.onFlightJoin, run)
 	}
-	conn, cleanup, err := prepareMetricsSandbox(ctx, absRoot, opts, sandboxLimits{
-		MemoryLimit: h.cfg.MemoryLimit,
-		Threads:     h.cfg.Threads,
-		ColdDir:     h.cfg.ColdDir,
-		PoolMode:    h.cfg.SandboxPoolMode,
-		onOpen:      h.cfg.onSandboxOpen,
-	})
-	if err != nil {
-		if apiErr := execErrorIfCtx(ctx, err); apiErr != nil {
-			h.writeError(w, apiErr)
-			return
-		}
-		h.logger.Error("promql sandbox", "ns", ns, "err", err)
-		h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
-		return
-	}
-	defer cleanup()
-
-	q := &sandboxQueryable{conn: conn, view: sandboxMetricsView, maxSamples: h.cfg.MaxSamples}
-	data, apiErr := fn(ctx, q)
 	if apiErr != nil {
 		if err := ctx.Err(); err != nil {
 			h.writeError(w, execError(err))
@@ -191,7 +210,34 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		h.writeError(w, apiErr)
 		return
 	}
+	if h.cfg.ResultCache {
+		h.cache.put(key, data, resultCacheTTL(h.cfg.ResultCacheTTL), time.Now())
+	}
 	h.writeSuccess(w, data)
+}
+
+func (h *promQLHandler) queryKey(ns string, r *http.Request) string {
+	gen, _ := metricsmeta.ReadGeneration(h.cfg.DataDir, ns)
+	mtime := hotSnapshotMtimeUnix(h.cfg.DataDir, ns)
+	hot := "0"
+	if h.cfg.HotOnly || wantsHotOnly(r) {
+		hot = "1"
+	}
+	return strings.Join([]string{
+		ns,
+		r.URL.Path,
+		r.Form.Get("query"),
+		r.Form.Get("start"),
+		r.Form.Get("end"),
+		r.Form.Get("step"),
+		r.Form.Get("time"),
+		hot,
+		strconv.FormatUint(gen, 10),
+		strconv.FormatInt(mtime, 10),
+		strings.Join(r.Form["match[]"], ","),
+		r.Form.Get("limit"),
+		r.PathValue("name"),
+	}, "|")
 }
 
 func (h *promQLHandler) handleInstant(w http.ResponseWriter, r *http.Request) {

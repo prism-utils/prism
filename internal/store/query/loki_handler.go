@@ -92,6 +92,7 @@ func LokiHandler(cfg *LokiConfig, logger *slog.Logger) http.Handler {
 	if err := c.Validate(); err != nil && logger != nil {
 		logger.Warn("loki config invalid after defaults", "err", err)
 	}
+	applyLokiPerfEnv(&c)
 	h := &lokiHandler{cfg: &c, logger: logger}
 	return http.HandlerFunc(h.serve)
 }
@@ -140,7 +141,7 @@ func (h *lokiHandler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.withSandbox(w, r, startNs, endNs, false, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
+	h.withSandbox(w, r, startNs, endNs, false, q, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
 		data := lokiStreamsData{ResultType: "streams", Result: []lokiStreamJSON{}, Stats: map[string]any{}}
 		pred := rel.predicates(q, startNs, endNs)
 		if pred.matchNothing {
@@ -170,7 +171,7 @@ func (h *lokiHandler) handleLabelNames(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, apiErr)
 		return
 	}
-	h.withSandbox(w, r, startNs, endNs, true, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
+	h.withSandbox(w, r, startNs, endNs, true, q, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
 		pred := rel.predicates(q, startNs, endNs)
 		if pred.matchNothing {
 			return []string{}, nil
@@ -213,7 +214,7 @@ func (h *lokiHandler) handleLabelValues(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	h.withSandbox(w, r, startNs, endNs, true, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
+	h.withSandbox(w, r, startNs, endNs, true, q, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
 		if name == lokiJobLabel {
 			return []string{lokiJobValue}, nil
 		}
@@ -266,7 +267,7 @@ func (h *lokiHandler) labelValuesFromIndexFast(w http.ResponseWriter, r *http.Re
 // relation. It centralizes the tenant/isolation flow shared by every endpoint.
 // startNs/endNs prune the Parquet open set; omitMessage drops line bodies for
 // label APIs.
-func (h *lokiHandler) withSandbox(w http.ResponseWriter, r *http.Request, startNs, endNs int64, omitMessage bool, fn func(ctx context.Context, rel *lokiRelation) (any, *lokiError)) {
+func (h *lokiHandler) withSandbox(w http.ResponseWriter, r *http.Request, startNs, endNs int64, omitMessage bool, q *logQLQuery, fn func(ctx context.Context, rel *lokiRelation) (any, *lokiError)) {
 	ns := r.PathValue("ns")
 	if !storeingest.ValidateTenant(ns) {
 		http.Error(w, storetenant.UnknownTenantBody, http.StatusNotFound)
@@ -289,11 +290,15 @@ func (h *lokiHandler) withSandbox(w http.ResponseWriter, r *http.Request, startN
 		return
 	}
 
+	needles := []string(nil)
+	if h.cfg.LogsBloomPrune && !omitMessage {
+		needles = lineContainsNeedles(q)
+	}
 	conn, cleanup, err := openLokiSandbox(ctx, absRoot, sandboxLimits{
 		MemoryLimit: h.cfg.MemoryLimit,
 		Threads:     h.cfg.Threads,
 		ColdDir:     h.cfg.ColdDir,
-	}, startNs, endNs, omitMessage, h.cfg.RecentLookback)
+	}, startNs, endNs, omitMessage, h.cfg.RecentLookback, needles)
 	if err != nil {
 		if apiErr := h.execErrorIfCtx(ctx, err); apiErr != nil {
 			h.writeError(w, apiErr)
@@ -345,10 +350,13 @@ func recordLokiSandbox(viewSQL string, openSet int, omitMsg bool) {
 
 // openLokiSandbox opens a locked-down :memory: DuckDB connection whose only
 // visible relation is the tenant's log windows, timestamped by landing time.
-func openLokiSandbox(ctx context.Context, tenantRoot string, limits sandboxLimits, startNs, endNs int64, omitMessage bool, recentLookback time.Duration) (*sql.Conn, func(), error) {
+func openLokiSandbox(ctx context.Context, tenantRoot string, limits sandboxLimits, startNs, endNs int64, omitMessage bool, recentLookback time.Duration, needles []string) (*sql.Conn, func(), error) {
 	_, files, err := sandboxLokiLogs(tenantRoot, startNs, endNs, omitMessage, recentLookback, limits.ColdDir)
 	if err != nil {
 		return nil, nil, wrapSandboxErr(err)
+	}
+	if len(needles) > 0 {
+		files = pruneLogsByBloom(files, needles)
 	}
 	effective := EffectiveSandboxThreads(limits.Threads, len(files))
 	recordAppliedSandboxThreads(effective)

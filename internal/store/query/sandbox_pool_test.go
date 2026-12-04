@@ -8,7 +8,10 @@ import (
 )
 
 func TestSandboxPoolBootstrapDoesNotLeakConnectors(t *testing.T) {
-	t.Cleanup(func() { goleak.VerifyNone(t) })
+	t.Cleanup(func() {
+		globalSandboxPool.drain()
+		goleak.VerifyNone(t)
+	})
 
 	dataDir := t.TempDir()
 	seedFlightMetrics(t, dataDir)
@@ -27,7 +30,10 @@ func TestSandboxPoolBootstrapDoesNotLeakConnectors(t *testing.T) {
 }
 
 func TestSandboxPoolSQLStaysIsolated(t *testing.T) {
-	t.Cleanup(func() { goleak.VerifyNone(t) })
+	t.Cleanup(func() {
+		globalSandboxPool.drain()
+		goleak.VerifyNone(t)
+	})
 
 	dataDirA, engA := bindSQLFixture(t)
 	srv := bindSQLServer(t, dataDirA, engA, func(c *SQLConfig) {

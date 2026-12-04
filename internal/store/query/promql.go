@@ -129,6 +129,7 @@ func PromQLConfigFromEnv(dataDir, routePrefix, memoryLimit string, threads int) 
 			cfg.MaxPoints = n
 		}
 	}
+	applyPromQLPerfEnv(&cfg)
 	return cfg
 }
 

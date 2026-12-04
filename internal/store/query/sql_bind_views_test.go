@@ -49,11 +49,19 @@ func TestParseSandboxBindLogsRawIsLogs(t *testing.T) {
 	}
 }
 
+func TestParseSandboxBindCommaFromList(t *testing.T) {
+	b, ok := parseSandboxBind("SELECT * FROM alert_events, logs", nil)
+	if !ok || b.all || !b.alertEvents || !b.logs || b.metrics {
+		t.Fatalf("bind=%+v ok=%v want alert_events+logs", b, ok)
+	}
+}
+
 func TestParseSandboxBindUnsureBindsAll(t *testing.T) {
 	cases := []string{
 		"SELECT 1",
 		"SELECT * FROM mystery_table",
 		"SELECT * FROM alert_events JOIN mystery ON true",
+		"SELECT * FROM alert_events, mystery",
 	}
 	for _, sqlText := range cases {
 		b, ok := parseSandboxBind(sqlText, nil)
