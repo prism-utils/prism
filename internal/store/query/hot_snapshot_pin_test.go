@@ -166,10 +166,8 @@ func TestHotSnapshotPinCacheSharesCopyPath(t *testing.T) {
 		t.Fatalf("pin 2: %v", err2)
 	}
 	t.Cleanup(func() {
-		removePin(p1)
-		if p2 != p1 {
-			removePin(p2)
-		}
+		globalHotPinCache.releasePath(p1)
+		globalHotPinCache.releasePath(p2)
 		if extra1 != "" {
 			_ = os.RemoveAll(extra1)
 		}
@@ -192,7 +190,7 @@ func TestHotSnapshotPinCacheDoesNotReuseReplacedInode(t *testing.T) {
 		t.Fatalf("pin 1: %v", err)
 	}
 	t.Cleanup(func() {
-		removePin(p1)
+		globalHotPinCache.releasePath(p1)
 		if extra1 != "" {
 			_ = os.RemoveAll(extra1)
 		}
@@ -210,7 +208,7 @@ func TestHotSnapshotPinCacheDoesNotReuseReplacedInode(t *testing.T) {
 		t.Fatalf("pin 2: %v", err)
 	}
 	t.Cleanup(func() {
-		removePin(p2)
+		globalHotPinCache.releasePath(p2)
 		if extra2 != "" && extra2 != extra1 {
 			_ = os.RemoveAll(extra2)
 		}
