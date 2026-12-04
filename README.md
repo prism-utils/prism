@@ -75,7 +75,7 @@ live under `bench/`, not in this README.
 
 ## Develop
 
-- Go **1.25+**; Docker for `full-tests` / bench.
+- Go **1.26+**; Docker for `full-tests` / bench.
 - TDD is mandatory: [`CONTRIBUTING.md`](CONTRIBUTING.md), [`docs/TESTING.md`](docs/TESTING.md).
 - Security reports: [`SECURITY.md`](SECURITY.md). Conduct: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - Agent loop (optional): [`AGENTS.md`](AGENTS.md).

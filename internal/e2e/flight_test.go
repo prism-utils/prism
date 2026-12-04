@@ -7,6 +7,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,7 +22,18 @@ import (
 	"github.com/prism-utils/prism/internal/config"
 	"github.com/prism-utils/prism/internal/obs"
 	"github.com/prism-utils/prism/internal/pipeline"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// flightShutdownOK is true when Run returned a clean cancel, including a
+// gRPC codes.Canceled from a DoPut that was in flight when the context died.
+func flightShutdownOK(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return true
+	}
+	return status.Code(err) == codes.Canceled
+}
 
 const flightConfig = `
 pipelines:
@@ -92,7 +104,7 @@ func TestE2E_FlightToParquet(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if !flightShutdownOK(err) {
 			t.Errorf("Run: %v", err)
 		}
 	case <-time.After(5 * time.Second):
@@ -113,5 +125,29 @@ func TestE2E_FlightToParquet(t *testing.T) {
 	assertRangeName(t, newest, "metrics", "wire")
 	if strings.Contains(filepath.Base(newest), "unknown") {
 		t.Fatalf("descriptor provenance lost: %s", filepath.Base(newest))
+	}
+}
+
+func TestFlightShutdownOK_edgeCases(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		ok   bool
+	}{
+		{name: "nil", ok: true},
+		{name: "context canceled", err: context.Canceled, ok: true},
+		{name: "wrapped context canceled", err: fmt.Errorf("pipeline: %w", context.Canceled), ok: true},
+		{name: "grpc canceled", err: status.Error(codes.Canceled, "context canceled"), ok: true},
+		{name: "wrapped grpc canceled", err: fmt.Errorf("output/flight: ack: %w", status.Error(codes.Canceled, "context canceled")), ok: true},
+		{name: "other", err: errors.New("boom")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := flightShutdownOK(tc.err); got != tc.ok {
+				t.Fatalf("flightShutdownOK(%v) = %v, want %v", tc.err, got, tc.ok)
+			}
+		})
 	}
 }
