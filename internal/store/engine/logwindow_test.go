@@ -38,8 +38,8 @@ func TestLandLogWindowEmptyIsNoop(t *testing.T) {
 func TestLandLogWindowDuckDBMagicUsesDuckDBExt(t *testing.T) {
 	dir, e := newLogEngine(t)
 	payload := make([]byte, 24)
-	copy(payload[8:], []byte("DUCK"))
-	copy(payload[12:], []byte("window-body"))
+	copy(payload[8:], "DUCK")
+	copy(payload[12:], "window-body")
 	n, err := e.LandLogWindow("team-a", "logs-summary", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatalf("land: %v", err)
