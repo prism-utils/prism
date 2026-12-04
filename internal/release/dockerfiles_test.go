@@ -46,6 +46,50 @@ func readRepo(t *testing.T, elem ...string) []byte {
 	return body
 }
 
+// runtimeFromImage returns the last uncommented FROM image (the runtime
+// stage). Comments that name trixie-slim must not hide a bookworm base:
+// v1.2.0 and v1.3.0 GHCR store tags are broken (CGO vs glibc 2.36).
+func runtimeFromImage(body string) string {
+	re := regexp.MustCompile(`(?m)^FROM(?:\s+--platform=\S+)?\s+(\S+)`)
+	ms := re.FindAllStringSubmatch(body, -1)
+	if len(ms) == 0 {
+		return ""
+	}
+	return ms[len(ms)-1][1]
+}
+
+func goreleaserDockerfiles(body string) map[string]string {
+	out := make(map[string]string)
+	var id string
+	inDockers := false
+	idRe := regexp.MustCompile(`^  - id: (\S+)$`)
+	dfRe := regexp.MustCompile(`^    dockerfile: (\S+)$`)
+	for _, line := range strings.Split(body, "\n") {
+		if line == "dockers:" {
+			inDockers = true
+			continue
+		}
+		if inDockers && (line == "docker_manifests:" || line == "docker_signs:") {
+			break
+		}
+		if !inDockers {
+			continue
+		}
+		if m := idRe.FindStringSubmatch(line); m != nil {
+			id = m[1]
+			continue
+		}
+		if id == "" {
+			continue
+		}
+		if m := dfRe.FindStringSubmatch(line); m != nil {
+			out[id] = m[1]
+			id = ""
+		}
+	}
+	return out
+}
+
 func TestPatchedLibblkidContract_edgeCases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -97,19 +141,90 @@ func TestReleaseDockerfilesUpgradeLibblkidFromTrixieSecurity(t *testing.T) {
 	}
 }
 
+func TestRuntimeFromImage_edgeCases(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "empty"},
+		{name: "comment only", body: "# FROM debian:trixie-slim\n"},
+		{
+			name: "v1.3.0 mismatch comment names trixie FROM bookworm",
+			body: "# debian:trixie-slim. The store binary is CGO.\nFROM debian:bookworm-slim\n",
+			want: "debian:bookworm-slim",
+		},
+		{
+			name: "happy single stage",
+			body: "# bookworm-slim (2.36) crashes at load\nFROM debian:trixie-slim\n",
+			want: "debian:trixie-slim",
+		},
+		{
+			name: "multi-stage bookworm builder trixie runtime",
+			body: "FROM golang:1.26.11-bookworm AS build\nFROM debian:trixie-slim\n",
+			want: "debian:trixie-slim",
+		},
+		{
+			name: "from as runtime",
+			body: "FROM debian:bookworm-slim AS runtime\n",
+			want: "debian:bookworm-slim",
+		},
+		{
+			name: "platform flag",
+			body: "FROM --platform=linux/amd64 debian:trixie-slim\n",
+			want: "debian:trixie-slim",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, runtimeFromImage(tc.body))
+		})
+	}
+}
+
+func TestStoreReleaseRuntimeFromIsTrixieSlim(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Dockerfile.store.release", "Dockerfile.release"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := runtimeFromImage(string(readRepo(t, name)))
+			require.Equal(t, "debian:trixie-slim", got, "release store must be trixie-slim")
+			require.NotContains(t, got, "bookworm")
+		})
+	}
+}
+
 func TestE2ERuntimeDockerfilesUseTrixieSlim(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
 	for _, name := range []string{"Dockerfile.agent.cgo", "Dockerfile.store.build"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := os.ReadFile(filepath.Join(root, name))
-			require.NoError(t, err)
-			text := string(body)
-			require.Contains(t, text, "debian:trixie-slim")
-			require.NotContains(t, text, "debian:bookworm-slim")
+			got := runtimeFromImage(string(readRepo(t, name)))
+			require.Equal(t, "debian:trixie-slim", got)
+			require.NotContains(t, got, "bookworm")
 		})
 	}
+}
+
+func TestGoreleaserDockerfiles_edgeCases(t *testing.T) {
+	t.Parallel()
+	body := "dockers:\n  - id: store-amd64\n    dockerfile: Dockerfile.store.release\n  - id: prism-amd64\n    dockerfile: Dockerfile.release\ndocker_manifests:\n"
+	got := goreleaserDockerfiles(body)
+	require.Equal(t, map[string]string{
+		"store-amd64": "Dockerfile.store.release",
+		"prism-amd64": "Dockerfile.release",
+	}, got)
+	require.Empty(t, goreleaserDockerfiles(""))
+	require.Empty(t, goreleaserDockerfiles("builds:\n  - id: prism-store\n"))
+}
+
+func TestGoreleaserStoreDockersUseStoreReleaseDockerfile(t *testing.T) {
+	t.Parallel()
+	got := goreleaserDockerfiles(string(readRepo(t, ".goreleaser.yaml")))
+	require.Equal(t, "Dockerfile.store.release", got["store-amd64"])
+	require.Equal(t, "Dockerfile.store.release", got["store-arm64"])
 }
 
 func TestAlertReleaseDockerfileStaysDistroless(t *testing.T) {
