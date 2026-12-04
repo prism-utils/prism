@@ -10,7 +10,7 @@ zstd Parquet) against **ClickHouse** on four workloads:
 
 ## Prerequisites
 
-- Go 1.25+ with CGO toolchain (DuckDB)
+- Go 1.26+ with CGO toolchain (DuckDB)
 - Docker + Docker Compose
 - ~4 GiB free RAM for the default profile (~2M rows)
 
