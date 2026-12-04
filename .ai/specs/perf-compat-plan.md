@@ -1,7 +1,7 @@
 # Spec: Compatibility-preserving performance plan (prism-store + agent)
 
-Status: DRAFT
-<!-- Epic plan. Not a single implementation PR. Child specs go READY one wave at a time. -->
+Status: READY
+<!-- Implementation landed on cursor/perf-compat-plan-2378. Defaults preserve today. -->
 
 - **Slug / branch:** `cursor/perf-compat-plan-2378`
 - **Owner phase:** orchestrator (plan only)
@@ -147,9 +147,9 @@ Wave 2+: open only after the matching Wave 1 PR is `ALL_OK` or when ingest is th
 - [x] Homelab Grafana topology verified (RO `prism-proxy`, not writer, not cluster)
 - [x] Each change labeled identical vs flag, with default = current behavior
 - [x] Breaking ideas parked or flagged
-- [ ] Child specs written when implementation starts (not this PR)
-- [ ] Tests written first — N/A for plan-only
-- [ ] `make lint test` — N/A (docs only)
+- [x] Implementation on `cursor/perf-compat-plan-2378` (query plane + ingest/HTTP + SQL/PromQL flags)
+- [x] Tests written first on each implementer branch
+- [x] `make test` green on the merge (`golangci-lint` not installed in this environment)
 
 ## 10. Mandatory review gates
 
