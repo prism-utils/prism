@@ -94,7 +94,7 @@ func writeLabelIndexLocked(dataDir, tenant string, idx LabelIndex) error {
 }
 
 // EnsureLabelIndex rebuilds the series catalog when the generation stamp is stale.
-func EnsureLabelIndex(dataDir, coldDir, tenant string) (LabelIndex, error) {
+func EnsureLabelIndex(ctx context.Context, dataDir, coldDir, tenant string) (LabelIndex, error) {
 	mu := labelIndexMu(dataDir, tenant)
 	mu.Lock()
 	defer mu.Unlock()
@@ -114,7 +114,7 @@ func EnsureLabelIndex(dataDir, coldDir, tenant string) (LabelIndex, error) {
 	if err != nil {
 		return LabelIndex{}, err
 	}
-	series, err := distinctSeriesFromFiles(paths)
+	series, err := distinctSeriesFromFiles(ctx, paths)
 	if err != nil {
 		return LabelIndex{}, err
 	}
@@ -140,7 +140,7 @@ func MergeLabelIndexFromParquet(dataDir, tenant, segmentPath string) error {
 	if err != nil {
 		return err
 	}
-	recs, err := distinctSeriesFromFiles([]string{segmentPath})
+	recs, err := distinctSeriesFromFiles(context.Background(), []string{segmentPath})
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -191,7 +191,7 @@ var (
 // OverlayHot unions series from the tenant hot snapshot into idx. The overlay
 // is process-local and keyed by snapshot size and mtime. Missing snapshots are
 // a no-op so a replica with only tiers still serves the stamped index.
-func OverlayHot(dataDir, tenant string, idx LabelIndex) (LabelIndex, error) {
+func OverlayHot(ctx context.Context, dataDir, tenant string, idx LabelIndex) (LabelIndex, error) {
 	var path string
 	var fi os.FileInfo
 	for _, rel := range []string{hotRelParquet, hotRelDuckDB} {
@@ -220,7 +220,7 @@ func OverlayHot(dataDir, tenant string, idx LabelIndex) (LabelIndex, error) {
 	}
 	hotOverlayMu.Unlock()
 
-	recs, err := distinctSeriesFromFiles([]string{path})
+	recs, err := distinctSeriesFromFiles(ctx, []string{path})
 	if err != nil {
 		return LabelIndex{}, err
 	}
@@ -308,7 +308,7 @@ func seriesList(seen map[string]SeriesRecord) []SeriesRecord {
 	return out
 }
 
-func distinctSeriesFromFiles(paths []string) ([]SeriesRecord, error) {
+func distinctSeriesFromFiles(ctx context.Context, paths []string) ([]SeriesRecord, error) {
 	if len(paths) == 0 {
 		return []SeriesRecord{}, nil
 	}
@@ -322,7 +322,7 @@ func distinctSeriesFromFiles(paths []string) ([]SeriesRecord, error) {
 
 	seen := map[string]SeriesRecord{}
 	for i, path := range paths {
-		recs, err := distinctSeries(db, path, i)
+		recs, err := distinctSeries(ctx, db, path, i)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -334,11 +334,10 @@ func distinctSeriesFromFiles(paths []string) ([]SeriesRecord, error) {
 	return seriesList(seen), nil
 }
 
-func distinctSeries(db *sql.DB, path string, seq int) ([]SeriesRecord, error) {
+func distinctSeries(ctx context.Context, db *sql.DB, path string, seq int) ([]SeriesRecord, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
 	var (
 		rows *sql.Rows
 		err  error

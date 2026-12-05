@@ -39,12 +39,12 @@ func (h *promQLHandler) loadMetricsLabelIndex(w http.ResponseWriter, r *http.Req
 		http.Error(w, storetenant.UnknownTenantBody, http.StatusNotFound)
 		return metricsmeta.LabelIndex{}, false, true
 	}
-	idx, err := metricsmeta.EnsureLabelIndex(h.cfg.DataDir, h.cfg.ColdDir, ns)
+	idx, err := metricsmeta.EnsureLabelIndex(r.Context(), h.cfg.DataDir, h.cfg.ColdDir, ns)
 	if err != nil {
 		h.logger.Error("metrics label index", "ns", ns, "err", err)
 		return metricsmeta.LabelIndex{}, false, false
 	}
-	idx, err = metricsmeta.OverlayHot(h.cfg.DataDir, ns, idx)
+	idx, err = metricsmeta.OverlayHot(r.Context(), h.cfg.DataDir, ns, idx)
 	if err != nil {
 		h.logger.Error("metrics label index overlay", "ns", ns, "err", err)
 		return metricsmeta.LabelIndex{}, false, false

@@ -18,7 +18,7 @@ func TestCarryLabelIndexRestampsCurrentIndex(t *testing.T) {
 	if err := Bump(dataDir, tenant); err != nil {
 		t.Fatal(err)
 	}
-	idx, err := EnsureLabelIndex(dataDir, "", tenant)
+	idx, err := EnsureLabelIndex(t.Context(), dataDir, "", tenant)
 	if err != nil {
 		t.Fatalf("EnsureLabelIndex: %v", err)
 	}
