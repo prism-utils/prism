@@ -24,6 +24,14 @@ func TestPromQLConfigFromEnvPerfDefaults(t *testing.T) {
 	}
 }
 
+func TestPromQLConfigFromEnvMetricsLabelIndex(t *testing.T) {
+	t.Setenv("METRICS_LABEL_INDEX", "true")
+	cfg := PromQLConfigFromEnv("/data", "", "", 0)
+	if !cfg.EnableMetricsLabelIndex {
+		t.Fatal("METRICS_LABEL_INDEX=true should enable the series index")
+	}
+}
+
 func TestPromQLConfigFromEnvPerfOverrides(t *testing.T) {
 	t.Setenv("QUERY_SINGLEFLIGHT", "false")
 	t.Setenv("QUERY_RESULT_CACHE", "true")
