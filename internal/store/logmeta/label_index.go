@@ -282,6 +282,54 @@ func LabelValues(dataDir, tenant, label string, limit int) ([]string, error) {
 	return out, nil
 }
 
+// LabelNames returns stream label names that carry a value in searchable
+// windows, plus the synthetic job label every stream carries.
+func LabelNames(dataDir, tenant string) ([]string, error) {
+	idx, err := EnsureLabelIndex(dataDir, tenant)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{"job": {}}
+	for name, vals := range idx.Values {
+		if len(vals) == 0 {
+			continue
+		}
+		seen[name] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func skipLabelIndexColumn(name string) bool {
+	switch name {
+	case "message", "__prism_ts_ns":
+		return true
+	}
+	return !validLabelName(name)
+}
+
+func validLabelName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '_':
+		case c >= 'a' && c <= 'z':
+		case c >= 'A' && c <= 'Z':
+		case i > 0 && c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func distinctIndexedValues(parquetPath string) (map[string][]string, error) {
 	connector, err := duckdb.NewConnector("", nil)
 	if err != nil {
@@ -296,11 +344,11 @@ func distinctIndexedValues(parquetPath string) (map[string][]string, error) {
 		return nil, err
 	}
 	out := map[string][]string{}
-	for _, label := range IndexedLabels {
-		if !cols[label] {
+	for label := range cols {
+		if skipLabelIndexColumn(label) {
 			continue
 		}
-		//nolint:gosec // G201: label is a fixed allowlist; path is server-owned.
+		//nolint:gosec // G201: label is a parquet column that passed validLabelName; path is server-owned.
 		q := fmt.Sprintf(
 			`SELECT DISTINCT NULLIF(CAST(%s AS VARCHAR), '') AS v FROM read_parquet('%s') WHERE v IS NOT NULL ORDER BY v`,
 			quoteIdent(label), layout.ToSlash(parquetPath),

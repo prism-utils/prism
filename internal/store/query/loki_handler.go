@@ -171,6 +171,16 @@ func (h *lokiHandler) handleLabelNames(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, apiErr)
 		return
 	}
+	if selectorAllowsLabelIndex(q) {
+		names, ok, done := h.labelNamesFromIndexFast(w, r) //nolint:contextcheck // index read has no request-scoped DB handle
+		if done {
+			return
+		}
+		if ok {
+			h.writeSuccess(w, names)
+			return
+		}
+	}
 	h.withSandbox(w, r, startNs, endNs, true, q, func(ctx context.Context, rel *lokiRelation) (any, *lokiError) {
 		pred := rel.predicates(q, startNs, endNs)
 		if pred.matchNothing {
@@ -182,6 +192,19 @@ func (h *lokiHandler) handleLabelNames(w http.ResponseWriter, r *http.Request) {
 		}
 		return names, nil
 	})
+}
+
+func (h *lokiHandler) labelNamesFromIndexFast(w http.ResponseWriter, r *http.Request) (names []string, ok bool, done bool) {
+	if _, ok := h.resolveLokiTenant(w, r); !ok {
+		return nil, false, true
+	}
+	ns := r.PathValue("ns")
+	names, err := logmeta.LabelNames(h.cfg.DataDir, ns)
+	if err != nil {
+		h.log().Error("loki label names index", "ns", ns, "err", err)
+		return nil, false, false
+	}
+	return names, true, false
 }
 
 func (h *lokiHandler) handleLabelValues(w http.ResponseWriter, r *http.Request) {
