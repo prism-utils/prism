@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -190,6 +191,48 @@ func TestSQLAlertEventsSymlinkParquetExcluded(t *testing.T) {
 	}
 	if got := numericCell(t, out.Rows[0][0]); got != 1 {
 		t.Fatalf("leaker alert_events count = %v, want 1", got)
+	}
+}
+
+func TestSQLManyAlertEventWindowsDoNot400Select1(t *testing.T) {
+	dataDir, eng := newLogsSQLFixture(t)
+	tenant := "user-alertevents-many-1a2b"
+	dir := filepath.Join(dataDir, tenant, "alerts", "alert-events")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fired := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	seed := filepath.Join(t.TempDir(), "seed.parquet")
+	testparquet.WriteAlertEventsFile(t, seed, []testparquet.AlertEventRow{{
+		Ts:          fired,
+		Fingerprint: "aabbccddeeff0011",
+		Alertname:   "HighCPU",
+		Severity:    "critical",
+		Status:      "firing",
+		StartsAt:    fired,
+	}})
+	raw, err := os.ReadFile(seed)
+	if err != nil {
+		t.Fatalf("read seed: %v", err)
+	}
+	const n = 1100
+	for i := 0; i < n; i++ {
+		name := filepath.Join(dir, strconv.Itoa(i)+".parquet")
+		if err := os.WriteFile(name, raw, 0o640); err != nil {
+			t.Fatalf("write window: %v", err)
+		}
+	}
+	srv := testSQLServer(t, dataDir, nil, eng)
+	code, out := execSQL(t, srv, tenant, "SELECT 1 AS n")
+	if code != http.StatusOK {
+		t.Fatalf("SELECT 1 status = %d body=%v, want 200 (many alert windows must not 400 bind)", code, out)
+	}
+	code, out = execSQL(t, srv, tenant, "SELECT CAST(count(*) AS BIGINT) AS n FROM alert_events")
+	if code != http.StatusOK {
+		t.Fatalf("count status = %d, want 200", code)
+	}
+	if got := numericCell(t, out.Rows[0][0]); got != n {
+		t.Fatalf("alert_events count = %v, want %d", got, n)
 	}
 }
 

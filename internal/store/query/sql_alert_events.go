@@ -16,6 +16,24 @@ const alertEventsArtifact = "alert-events"
 
 const alertEventsSelectCols = "ts, fingerprint, alertname, severity, status, summary, description, recommendation, starts_at, ends_at, labels"
 
+// alertEventsViewBody is the sandbox view SQL for alert_events. A list
+// read_parquet keeps expression depth O(1) in window count so thousands of
+// landed files still bind; per-file UNION ALL 400s every /sql request.
+func alertEventsViewBody(files []string) string {
+	if len(files) == 0 {
+		return emptyAlertEventsViewSQL
+	}
+	quoted := make([]string, len(files))
+	for i, p := range files {
+		quoted[i] = quoteSQLPath(layout.ToSlash(p))
+	}
+	return fmt.Sprintf(
+		"SELECT %s FROM read_parquet([%s], union_by_name=true)",
+		alertEventsSelectCols,
+		strings.Join(quoted, ", "),
+	)
+}
+
 // bindAlertEventsView exposes the alert_events sandbox relation. QUERY_HOT_ONLY
 // does not apply: every landed parquet window is opened. Zero files yields a
 // typed empty stub so SELECT does not 400.
@@ -24,17 +42,7 @@ func bindAlertEventsView(ctx context.Context, conn *sql.Conn, tenantRoot, coldDi
 	if err != nil {
 		return err
 	}
-	body := emptyAlertEventsViewSQL
-	if len(files) > 0 {
-		parts := make([]string, 0, len(files))
-		for _, p := range files {
-			parts = append(parts, fmt.Sprintf(
-				"SELECT %s FROM read_parquet(%s)",
-				alertEventsSelectCols, quoteSQLPath(layout.ToSlash(p)),
-			))
-		}
-		body = strings.Join(parts, " UNION ALL ")
-	}
+	body := alertEventsViewBody(files)
 	//nolint:gosec // G202: view name is a package constant; body is listing-built SQL.
 	q := "CREATE VIEW " + sandboxAlertEventsView + " AS " + body
 	if _, err := conn.ExecContext(ctx, q); err != nil {
