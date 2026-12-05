@@ -1,7 +1,8 @@
 # Spec: Compatibility-preserving performance plan (prism-store + agent)
 
 Status: READY
-<!-- Implementation landed on cursor/perf-compat-plan-2378. Defaults preserve today. -->
+<!-- Implementation landed on cursor/perf-compat-plan-2378. Defaults preserve today.
+     Loki /labels names skip DuckDB (G). METRICS_LABEL_INDEX default off (P). -->
 
 - **Slug / branch:** `cursor/perf-compat-plan-2378`
 - **Owner phase:** orchestrator (plan only)

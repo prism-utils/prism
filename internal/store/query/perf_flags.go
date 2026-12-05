@@ -36,6 +36,11 @@ func applyPromQLPerfEnv(cfg *PromQLConfig) {
 			cfg.HotSnapshotAge = time.Duration(n) * time.Second
 		}
 	}
+	if v := os.Getenv("METRICS_LABEL_INDEX"); v != "" {
+		if b, err := parseBool(v); err == nil {
+			cfg.EnableMetricsLabelIndex = b
+		}
+	}
 }
 
 func applySQLPerfEnv(cfg *SQLConfig) {

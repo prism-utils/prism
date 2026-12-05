@@ -438,6 +438,9 @@ func (e *Engine) flushTenant(tenant string) error {
 	if err := metricsmeta.SyncAfterChangeRoots(context.Background(), e.cfg.DataDir, e.cfg.ColdDir, tenant); err != nil {
 		return fmt.Errorf("engine: metrics catalog: %w", err)
 	}
+	if err := metricsmeta.MergeLabelIndexFromParquet(e.cfg.DataDir, tenant, final); err != nil {
+		e.log.Error("metrics label index", "tenant", tenant, "err", err)
+	}
 	return nil
 }
 

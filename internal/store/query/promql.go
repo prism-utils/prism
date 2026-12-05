@@ -57,8 +57,9 @@ type PromQLConfig struct {
 	ResultCache bool
 	// ResultCacheTTL caps cached success payloads. Zero means 15s; values above 15s are clamped.
 	ResultCacheTTL time.Duration
-	// EnableMetricsLabelIndex is a Wave 3 flag. Off by default; the index is not
-	// implemented yet, so enabling it has no query effect.
+	// EnableMetricsLabelIndex serves PromQL /labels, /label/*/values, and
+	// /series from a generation-stamped series catalog when match[] is empty
+	// or equality-only. Off by default so today's DISTINCT sandbox stays.
 	EnableMetricsLabelIndex bool
 	onSandboxOpen           func()
 	onFlightJoin            func()

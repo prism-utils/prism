@@ -332,6 +332,18 @@ func (h *promQLHandler) handleSeries(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, apiErr)
 		return
 	}
+	if h.cfg.EnableMetricsLabelIndex && matchersEqualityOnly(matcherSets) {
+		idx, ok, done := h.loadMetricsLabelIndex(w, r)
+		if done {
+			return
+		}
+		if ok {
+			if out, good := indexSeries(idx, matcherSets, mint, maxt, limit); good {
+				h.writeSuccess(w, out)
+				return
+			}
+		}
+	}
 	h.withSandbox(w, r, func(ctx context.Context, q storage.Queryable) (any, *apiError) {
 		querier, err := q.Querier(mint, maxt)
 		if err != nil {
@@ -387,6 +399,18 @@ func (h *promQLHandler) handleLabelNames(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, apiErr)
 		return
 	}
+	if h.cfg.EnableMetricsLabelIndex && matchersEqualityOnly(matcherSets) {
+		idx, ok, done := h.loadMetricsLabelIndex(w, r)
+		if done {
+			return
+		}
+		if ok {
+			if names, good := indexLabelNames(idx, matcherSets, mint, maxt, limit); good {
+				h.writeSuccess(w, names)
+				return
+			}
+		}
+	}
 	h.withSandbox(w, r, func(ctx context.Context, q storage.Queryable) (any, *apiError) {
 		querier, err := q.Querier(mint, maxt)
 		if err != nil {
@@ -432,6 +456,18 @@ func (h *promQLHandler) handleLabelValues(w http.ResponseWriter, r *http.Request
 	if apiErr != nil {
 		h.writeError(w, apiErr)
 		return
+	}
+	if h.cfg.EnableMetricsLabelIndex && matchersEqualityOnly(matcherSets) {
+		idx, ok, done := h.loadMetricsLabelIndex(w, r)
+		if done {
+			return
+		}
+		if ok {
+			if values, good := indexLabelValues(idx, name, matcherSets, mint, maxt, limit); good {
+				h.writeSuccess(w, values)
+				return
+			}
+		}
 	}
 	h.withSandbox(w, r, func(ctx context.Context, q storage.Queryable) (any, *apiError) {
 		querier, err := q.Querier(mint, maxt)
