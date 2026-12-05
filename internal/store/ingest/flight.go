@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -28,6 +30,20 @@ import (
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/tlsconf"
 )
+
+func serverKeepaliveEnforcement() keepalive.EnforcementPolicy {
+	return keepalive.EnforcementPolicy{
+		MinTime:             30 * time.Second,
+		PermitWithoutStream: true,
+	}
+}
+
+func serverKeepaliveParams() keepalive.ServerParameters {
+	return keepalive.ServerParameters{
+		Time:    30 * time.Second,
+		Timeout: 10 * time.Second,
+	}
+}
 
 // FlightServer receives DoPut streams and lands Parquet or DuckDB windows via the engine.
 type FlightServer struct {
@@ -76,7 +92,10 @@ func (s *FlightServer) Serve(ctx context.Context, addr string, ready func(bound 
 		//nolint:contextcheck // gRPC stream interceptor propagates context via ServerStream
 		mw = append(mw, flight.ServerMiddleware{Stream: flightBearerInterceptor(s.cfg.IngestToken)})
 	}
-	var grpcOpts []grpc.ServerOption
+	grpcOpts := []grpc.ServerOption{
+		grpc.KeepaliveParams(serverKeepaliveParams()),
+		grpc.KeepaliveEnforcementPolicy(serverKeepaliveEnforcement()),
+	}
 	if s.tls != nil {
 		tlsCfg, err := s.tls.Build()
 		if err != nil {

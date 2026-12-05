@@ -239,6 +239,28 @@ func TestConsume_ContextCancelStops(t *testing.T) {
 	}
 }
 
+func TestStart_TLSTransportKeepsPooling(t *testing.T) {
+	cfg := fastRetry("https://127.0.0.1:1")
+	cfg.TLS = &tlsConfig{InsecureSkipVerify: true}
+	out := newOutput(t, cfg)
+	tr, ok := out.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport type %T, want *http.Transport", out.client.Transport)
+	}
+	if tr.MaxIdleConnsPerHost <= 2 {
+		t.Fatalf("MaxIdleConnsPerHost = %d, want > 2", tr.MaxIdleConnsPerHost)
+	}
+	if tr.IdleConnTimeout <= 0 {
+		t.Fatalf("IdleConnTimeout = %s, want > 0", tr.IdleConnTimeout)
+	}
+	if tr.ForceAttemptHTTP2 {
+		t.Fatal("ForceAttemptHTTP2 = true, want false")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.ClientSessionCache == nil {
+		t.Fatal("TLS ClientSessionCache must be set")
+	}
+}
+
 func TestValidate_Errors(t *testing.T) {
 	cases := map[string]*Config{
 		"no url":       {},

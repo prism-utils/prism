@@ -610,17 +610,26 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 				RecentLookback: cfg.logsRecentLookback,
 			}
 			lh := query.LokiHandler(lokiCfg, logger)
-			// Logs reads scan Parquet like /sql, so they share the same in-flight
-			// limiter and the query RBAC action; a cluster client also guards
-			// non-owned tenants before touching the data dir.
-			lh = queue.Middleware(sqlLimiter, lh)
-			if ownedTenants != nil {
-				lh = cluster.OwnedTenantGuard(ownedTenants, lh)
+			// query_range scans Parquet like /sql, so it shares the in-flight
+			// limiter. Label metadata is answered from the cardinality index
+			// (or a cheap fallback) and must not occupy that slot.
+			wrapLoki := func(h http.Handler, queued bool) http.Handler {
+				if queued {
+					h = queue.Middleware(sqlLimiter, h)
+				}
+				if ownedTenants != nil {
+					h = cluster.OwnedTenantGuard(ownedTenants, h)
+				}
+				return reg.InstrumentQuery(metrics.APILoki,
+					reg.Instrument(metrics.RouteLoki, protectAdminRoute(rbac, adminCfg.AdminToken, rbac.wrapQuery, h)))
 			}
-			wrapped := reg.InstrumentQuery(metrics.APILoki,
-				reg.Instrument(metrics.RouteLoki, protectAdminRoute(rbac, adminCfg.AdminToken, rbac.wrapQuery, lh)))
-			for _, pattern := range query.LokiRoutePatterns(cfg.routePrefix) {
-				mux.Handle(pattern, wrapped)
+			scanH := wrapLoki(lh, true)
+			metaH := wrapLoki(lh, false)
+			for _, pattern := range query.LokiScanRoutePatterns(cfg.routePrefix) {
+				mux.Handle(pattern, scanH)
+			}
+			for _, pattern := range query.LokiMetadataRoutePatterns(cfg.routePrefix) {
+				mux.Handle(pattern, metaH)
 			}
 		}
 	}
@@ -819,6 +828,8 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		HotSegmentFormat:     cfg.parsedHotFormat(),
 		MergeSegmentFormat:   cfg.parsedMergeFormat(),
 		DuckDBStorageVersion: cfg.duckdbStorageVersion,
+		SkipInlineFlush:      skipInlineFlush(cfg.runJobs),
+		EnableIdempotency:    ingestIdempotencyEnabled(),
 	}, now)
 	eng.SetLogger(logger)
 	defer func() { _ = eng.Close() }()

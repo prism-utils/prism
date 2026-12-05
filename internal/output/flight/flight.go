@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/prism-utils/prism/internal/component"
 	"github.com/prism-utils/prism/internal/data"
@@ -30,6 +31,14 @@ import (
 
 // Type is the config identifier for this output.
 const Type = "flight"
+
+func clientKeepalive() keepalive.ClientParameters {
+	return keepalive.ClientParameters{
+		Time:                30 * time.Second,
+		Timeout:             10 * time.Second,
+		PermitWithoutStream: true,
+	}
+}
 
 // Config configures the flight output.
 type Config struct {
@@ -106,6 +115,7 @@ func (o *Output) Start(_ context.Context, _ component.Host) error {
 	if o.cfg.Token != "" {
 		dialOpts = append(dialOpts, grpc.WithPerRPCCredentials(bearerToken{token: o.cfg.Token, requireTLS: o.cfg.TLS != nil}))
 	}
+	dialOpts = append(dialOpts, grpc.WithKeepaliveParams(clientKeepalive()))
 	c, err := flight.NewClientWithMiddleware(o.cfg.Addr, nil, nil, dialOpts...)
 	if err != nil {
 		return fmt.Errorf("output/flight: dial %q: %w", o.cfg.Addr, err)

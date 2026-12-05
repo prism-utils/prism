@@ -324,7 +324,7 @@ func TestLogsQuerySandboxThreadsIndependentOfMergeThreads(t *testing.T) {
 
 	ctx := context.Background()
 	seed(10)
-	conn, cleanup, err := openLokiSandbox(ctx, tenantRoot, sandboxLimits{Threads: 4}, 0, 0, false, 0)
+	conn, cleanup, err := openLokiSandbox(ctx, tenantRoot, sandboxLimits{Threads: 4}, 0, 0, false, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestLogsQuerySandboxThreadsIndependentOfMergeThreads(t *testing.T) {
 	}
 
 	seed(600)
-	conn2, cleanup2, err := openLokiSandbox(ctx, tenantRoot, sandboxLimits{Threads: 4}, 0, 0, false, 0)
+	conn2, cleanup2, err := openLokiSandbox(ctx, tenantRoot, sandboxLimits{Threads: 4}, 0, 0, false, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

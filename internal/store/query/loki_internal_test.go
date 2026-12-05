@@ -92,6 +92,41 @@ func TestLokiRoutePatterns(t *testing.T) {
 	}
 }
 
+func TestLokiScanAndMetadataRoutePatterns(t *testing.T) {
+	scan := LokiScanRoutePatterns("")
+	meta := LokiMetadataRoutePatterns("")
+	wantScan := []string{
+		"GET /{ns}/loki/api/v1/query_range",
+		"POST /{ns}/loki/api/v1/query_range",
+	}
+	wantMeta := []string{
+		"GET /{ns}/loki/api/v1/labels",
+		"POST /{ns}/loki/api/v1/labels",
+		"GET /{ns}/loki/api/v1/label/{name}/values",
+		"POST /{ns}/loki/api/v1/label/{name}/values",
+	}
+	if len(scan) != len(wantScan) {
+		t.Fatalf("scan patterns = %v, want %v", scan, wantScan)
+	}
+	for i := range wantScan {
+		if scan[i] != wantScan[i] {
+			t.Fatalf("scan pattern %d = %q, want %q", i, scan[i], wantScan[i])
+		}
+	}
+	if len(meta) != len(wantMeta) {
+		t.Fatalf("metadata patterns = %v, want %v", meta, wantMeta)
+	}
+	for i := range wantMeta {
+		if meta[i] != wantMeta[i] {
+			t.Fatalf("metadata pattern %d = %q, want %q", i, meta[i], wantMeta[i])
+		}
+	}
+	union := LokiRoutePatterns("")
+	if len(union) != len(scan)+len(meta) {
+		t.Fatalf("LokiRoutePatterns = %v, want scan+metadata", union)
+	}
+}
+
 func TestLokiTimeParsing(t *testing.T) {
 	rfc := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	cases := []struct {

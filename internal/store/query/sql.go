@@ -74,6 +74,14 @@ type SQLConfig struct {
 	// MaterializationNames are sandbox views mat_<name> bound from
 	// materializations/<name>/ (never raw tiers or hot).
 	MaterializationNames []string
+	// SkipQuerySnapshot skips ExportHotSnapshot when a snapshot mtime is still
+	// within HotSnapshotAge. Default false is today's always-export path.
+	SkipQuerySnapshot bool
+	// HotSnapshotAge is the freshness window for SkipQuerySnapshot. Zero means 15s.
+	HotSnapshotAge time.Duration
+	// SandboxPoolMode is off (default) or bootstrap. /sql never reuses a locked conn.
+	SandboxPoolMode string
+	onSandboxOpen   func()
 }
 
 // SQLRoutePattern returns the ServeMux pattern for POST /{ns}/sql.
@@ -145,6 +153,9 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = defaultSQLMaxBodyBytes
 	}
+	c := *cfg
+	applySQLPerfEnv(&c)
+	cfg = &c
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ns := r.PathValue("ns")
 		if !storeingest.ValidateTenant(ns) {
@@ -208,17 +219,15 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 		// snapshot interval). A tenant with no segment files still answers via
 		// an empty, correctly-typed `metrics` view, so freshly-provisioned /
 		// hot-only-empty tenants return zero rows rather than a misleading 400.
-		if cfg.RunJobs {
-			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
-			if err := eng.ExportHotSnapshot(ns); err != nil {
-				logger.Error("sql hot snapshot", "ns", ns, "err", err)
-				http.Error(w, "query failed", http.StatusInternalServerError)
-				return
-			}
-			if httperr.IsCanceled(ctx.Err()) {
-				httperr.Write(w)
-				return
-			}
+		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
+		if err := maybeExportHotSnapshot(cfg.RunJobs, cfg.SkipQuerySnapshot, cfg.HotSnapshotAge, cfg.DataDir, ns, eng); err != nil {
+			logger.Error("sql hot snapshot", "ns", ns, "err", err)
+			http.Error(w, "query failed", http.StatusInternalServerError)
+			return
+		}
+		if httperr.IsCanceled(ctx.Err()) {
+			httperr.Write(w)
+			return
 		}
 
 		rowCap := cfg.MaxRows
@@ -242,6 +251,11 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 			Threads:     cfg.Threads,
 			MatNames:    cfg.MaterializationNames,
 			ColdDir:     cfg.ColdDir,
+			opts: &sandboxOpts{
+				UserSQL:  req.SQL,
+				PoolMode: cfg.SandboxPoolMode,
+				onOpen:   cfg.onSandboxOpen,
+			},
 		})
 		if err != nil {
 			writeSQLErr(w, ctx, err, logger, ns, "sql sandbox")
@@ -321,45 +335,58 @@ func prepareSandboxConn(ctx context.Context, tenantRoot string, opts *metricsOpe
 	if opts.ColdDir == "" {
 		opts.ColdDir = limits.ColdDir
 	}
+	bind, _ := parseSandboxBind(limits.userSQL(), limits.MatNames)
 	conn, cleanup, err := openSandboxConn(ctx, tenantRoot, limits, metrics.RoleSQL)
 	if err != nil {
 		return nil, nil, err
 	}
-	pins, err := bindPinnedMetricsView(ctx, conn, tenantRoot, limits.ColdDir, opts)
-	if err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
+	if bind.bindMetrics() {
+		pins, err := bindPinnedMetricsView(ctx, conn, tenantRoot, limits.ColdDir, opts)
+		if err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
+		cleanup = withPinnedCleanup(cleanup, pins)
 	}
-	cleanup = withPinnedCleanup(cleanup, pins)
-	logFiles, err := listLogSegmentFiles(tenantRoot, limits.ColdDir)
-	if err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
+	if bind.bindLogs() {
+		logFiles, err := listLogSegments(tenantRoot, limits.ColdDir)
+		if err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
+		catalogOpts := logsCatalogOpts{WithIngestTS: true}
+		if !opts.Start.IsZero() {
+			catalogOpts.StartNs = opts.Start.UnixNano()
+		}
+		if !opts.End.IsZero() {
+			catalogOpts.EndNs = opts.End.UnixNano()
+		}
+		logFiles = filterLogFiles(logFiles, catalogOpts)
+		logFiles = filterExistingLogFiles(logFiles)
+		if err := attachLogsDuckDB(ctx, conn, logFiles); err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
+		if err := bindLogsSandboxViews(ctx, conn, logFiles, catalogOpts); err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
 	}
-	catalogOpts := logsCatalogOpts{WithIngestTS: true}
-	if !opts.Start.IsZero() {
-		catalogOpts.StartNs = opts.Start.UnixNano()
+	if bind.bindAlertEvents() {
+		if err := bindAlertEventsView(ctx, conn, tenantRoot, limits.ColdDir); err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
 	}
-	if !opts.End.IsZero() {
-		catalogOpts.EndNs = opts.End.UnixNano()
-	}
-	logFiles = filterLogFiles(logFiles, catalogOpts)
-	logFiles = filterExistingLogFiles(logFiles)
-	if err := attachLogsDuckDB(ctx, conn, logFiles); err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
-	}
-	if err := bindLogsSandboxViews(ctx, conn, logFiles, catalogOpts); err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
-	}
-	if err := bindAlertEventsView(ctx, conn, tenantRoot, limits.ColdDir); err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
-	}
-	if err := bindMaterializationViews(ctx, conn, tenantRoot, limits.MatNames); err != nil {
-		cleanup()
-		return nil, nil, wrapSandboxErr(err)
+	if mats := bind.bindMats(limits.MatNames); len(mats) > 0 || bind.all {
+		names := mats
+		if bind.all {
+			names = limits.MatNames
+		}
+		if err := bindMaterializationViews(ctx, conn, tenantRoot, names); err != nil {
+			cleanup()
+			return nil, nil, wrapSandboxErr(err)
+		}
 	}
 	if err := lockSandbox(ctx, conn); err != nil {
 		cleanup()
@@ -510,6 +537,16 @@ func queryJSON(ctx context.Context, conn *sql.Conn, userSQL string, rowCap int) 
 }
 
 func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
+	if fn := limits.onOpen(); fn != nil {
+		fn()
+	}
+	if sandboxPoolEnabled(limits.poolMode(), role) {
+		return openPooledSandbox(ctx, tenantRoot, limits, role)
+	}
+	return openFreshSandbox(ctx, tenantRoot, limits, role)
+}
+
+func openFreshSandbox(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
 	connector, err := duckdb.NewConnector(":memory:", nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("query: duckdb connector: %w", err)
@@ -545,25 +582,44 @@ type sandboxLimits struct {
 	Threads     int
 	MatNames    []string
 	ColdDir     string
+	opts        *sandboxOpts
+}
+
+type sandboxOpts struct {
+	UserSQL  string
+	PoolMode string
+	onOpen   func()
+}
+
+func (l sandboxLimits) userSQL() string {
+	if l.opts == nil {
+		return ""
+	}
+	return l.opts.UserSQL
+}
+
+func (l sandboxLimits) poolMode() string {
+	if l.opts == nil {
+		return ""
+	}
+	return l.opts.PoolMode
+}
+
+func (l sandboxLimits) onOpen() func() {
+	if l.opts == nil {
+		return nil
+	}
+	return l.opts.onOpen
 }
 
 func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {
-	var steps []string
-	if limits.Threads > 0 {
-		steps = append(steps, fmt.Sprintf("SET threads=%d", limits.Threads))
+	if err := applySandboxLoad(ctx, conn, limits); err != nil {
+		return err
 	}
-	if limits.MemoryLimit != "" {
-		steps = append(steps, fmt.Sprintf("SET memory_limit='%s'", escapeSQLLiteral(limits.MemoryLimit)))
-	}
-	steps = append(steps,
-		"SET max_temp_directory_size='0B'",
-		"LOAD parquet",
-	)
-	for _, q := range steps {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("query: sandbox bootstrap: %w", err)
-		}
-	}
+	return applySandboxDirs(ctx, conn, tenantRoot, limits)
+}
+
+func applySandboxDirs(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {
 	quoted := make([]string, 0, 2)
 	quoted = append(quoted, quoteSQLPath(tenantRoot))
 	if layout.ColdEnabled(limits.ColdDir) {
@@ -1011,7 +1067,7 @@ func SQLConfigFromEnv(dataDir, routePrefix, memoryLimit string, threads int) SQL
 			maxBody = n
 		}
 	}
-	return SQLConfig{
+	cfg := SQLConfig{
 		DataDir:      dataDir,
 		RoutePrefix:  routePrefix,
 		MaxRows:      maxRows,
@@ -1020,6 +1076,8 @@ func SQLConfigFromEnv(dataDir, routePrefix, memoryLimit string, threads int) SQL
 		Threads:      threads,
 		MaxBodyBytes: maxBody,
 	}
+	applySQLPerfEnv(&cfg)
+	return cfg
 }
 
 // SQLAPIEnabledFromEnv reports whether the SQL API route should be registered.

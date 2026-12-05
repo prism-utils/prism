@@ -43,6 +43,26 @@ type PromQLConfig struct {
 	// snapshot before serving; a read-only replica serves the writer's snapshot
 	// as-is and never writes to the tenant data dir.
 	RunJobs bool
+	// DisableSingleflight turns off identical-query coalescing. Default false
+	// keeps singleflight on; QUERY_SINGLEFLIGHT=false sets this.
+	DisableSingleflight bool
+	// SkipQuerySnapshot skips ExportHotSnapshot when a snapshot mtime is still
+	// within HotSnapshotAge. Default false is today's always-export path.
+	SkipQuerySnapshot bool
+	// HotSnapshotAge is the freshness window for SkipQuerySnapshot. Zero means 15s.
+	HotSnapshotAge time.Duration
+	// SandboxPoolMode is off (default) or bootstrap.
+	SandboxPoolMode string
+	// ResultCache stores successful PromQL JSON for a short TTL. Default off.
+	ResultCache bool
+	// ResultCacheTTL caps cached success payloads. Zero means 15s; values above 15s are clamped.
+	ResultCacheTTL time.Duration
+	// EnableMetricsLabelIndex serves PromQL /labels, /label/*/values, and
+	// /series from a generation-stamped series catalog when match[] is empty
+	// or equality-only. Off by default so today's DISTINCT sandbox stays.
+	EnableMetricsLabelIndex bool
+	onSandboxOpen           func()
+	onFlightJoin            func()
 }
 
 // Validate reports configuration errors with the offending field named.
@@ -110,6 +130,7 @@ func PromQLConfigFromEnv(dataDir, routePrefix, memoryLimit string, threads int) 
 			cfg.MaxPoints = n
 		}
 	}
+	applyPromQLPerfEnv(&cfg)
 	return cfg
 }
 

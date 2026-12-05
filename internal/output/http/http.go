@@ -27,6 +27,7 @@ import (
 	"github.com/prism-utils/prism/internal/component"
 	"github.com/prism-utils/prism/internal/data"
 	"github.com/prism-utils/prism/internal/duckdbfile"
+	"github.com/prism-utils/prism/internal/httpx"
 	"github.com/prism-utils/prism/internal/tlsconf"
 )
 
@@ -183,7 +184,7 @@ func (o *Output) Start(_ context.Context, _ component.Host) error {
 		if err != nil {
 			return fmt.Errorf("output/http: tls: %w", err)
 		}
-		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+		client.Transport = httpx.ClientTransport(tlsCfg)
 	}
 	o.client = client
 	return nil
