@@ -89,6 +89,7 @@ type Engine struct {
 	// exportGroup collapses overlapping hot snapshot exports for one tenant into
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
+	exporting   sync.Map // tenant → struct{} while a snapshot COPY/ATTACH runs
 
 	seriesMu         sync.Mutex
 	seriesByTenant   map[string]*cachedSeries

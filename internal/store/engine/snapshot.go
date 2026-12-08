@@ -34,6 +34,8 @@ var exportBarrier func()
 // miss rows ingested after that export began, which widens its freshness window
 // by at most one export duration — far inside the snapshot ticker's bound.
 func (e *Engine) ExportHotSnapshot(tenant string) error {
+	e.exporting.Store(tenant, struct{}{})
+	defer e.exporting.Delete(tenant)
 	_, err, _ := e.exportGroup.Do(tenant, func() (any, error) {
 		return nil, e.exportHotSnapshot(tenant)
 	})

@@ -24,9 +24,21 @@ func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
 	if n, ok := e.cachedSeriesCount(tenant); ok {
 		return n, nil
 	}
+	// Snapshot COPY uses a second DuckDB instance (te.snap). A COUNT DISTINCT
+	// on te.db at the same time doubles the 307MB budget (~614Mi RSS).
+	if _, busy := e.exporting.Load(tenant); busy {
+		if n, ok := e.staleSeriesCount(tenant); ok {
+			return n, nil
+		}
+	}
 	v, err, _ := e.seriesCountGroup.Do(tenant, func() (any, error) {
 		if n, ok := e.cachedSeriesCount(tenant); ok {
 			return n, nil
+		}
+		if _, busy := e.exporting.Load(tenant); busy {
+			if n, ok := e.staleSeriesCount(tenant); ok {
+				return n, nil
+			}
 		}
 		start := e.clock()
 		n, err := e.hotSeriesCountUncached(tenant)
@@ -54,6 +66,16 @@ func (e *Engine) cachedSeriesCount(tenant string) (int64, bool) {
 		return cached.count, true
 	}
 	return 0, false
+}
+
+func (e *Engine) staleSeriesCount(tenant string) (int64, bool) {
+	e.seriesMu.Lock()
+	defer e.seriesMu.Unlock()
+	cached := e.seriesByTenant[tenant]
+	if cached == nil {
+		return 0, false
+	}
+	return cached.count, true
 }
 
 // NoteSeriesCount adds n newly admitted series to the cached count.
