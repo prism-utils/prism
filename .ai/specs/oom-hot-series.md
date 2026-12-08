@@ -53,7 +53,7 @@ v1.0.31 OOM-killed the admin `prism-cache` writer (768Mi cgroup, GOMEMLIMIT 268M
 - [x] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
 - [x] `make lint test` green locally (+ `make full-tests` if I/O/encoding/wiring touched)
 - [x] Under-cap ingest does not log `hot series except`; COUNT DISTINCT refresh is once per TTL (singleflight)
-- [ ] 768Mi cgroup soak vs admin hot copy: 1.0.30 / 1.0.31+limits / #199+limits; #199 peak RSS within ~10% of 1.0.30, no upward trend
+- [x] 768Mi cgroup soak vs admin hot copy: 1.0.30 / 1.0.31+limits / #199+limits; #199 peak RSS within ~10% of 1.0.30, no upward trend
 
 ## 6. Mandatory review gates  (reviewer owns — unchecks with a reason on failure)
 
