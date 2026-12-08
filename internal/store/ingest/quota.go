@@ -200,8 +200,11 @@ func filterNewSeriesOverLimit(eng *engine.Engine, ns, parquetPath string, limit 
 		return nil, 0, nil
 	}
 	// Window fits even if every series is new: skip EXCEPT against hot.
-	if remaining >= windowN {
-		eng.NoteSeriesCount(ns, windowN)
+	// Strict > (not >=) so a remaining==windowN cap still EXCEPT+Notes.
+	// Do not Note windowN here: that would inflate the TTL cache by the
+	// whole window on every under-cap ingest until remaining collapsed
+	// and EXCEPT ran per ingest.
+	if remaining > windowN {
 		return nil, 0, nil
 	}
 	newN, err := eng.WindowNewSeriesCount(ns, parquetPath)

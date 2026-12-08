@@ -26,7 +26,7 @@ func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
 	}
 	// Snapshot COPY uses a second DuckDB instance (te.snap). A COUNT DISTINCT
 	// on te.db at the same time doubles the 307MB budget (~614Mi RSS).
-	if _, busy := e.exporting.Load(tenant); busy {
+	if e.snapshotInFlight(tenant) {
 		if n, ok := e.staleSeriesCount(tenant); ok {
 			return n, nil
 		}
@@ -35,7 +35,7 @@ func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
 		if n, ok := e.cachedSeriesCount(tenant); ok {
 			return n, nil
 		}
-		if _, busy := e.exporting.Load(tenant); busy {
+		if e.snapshotInFlight(tenant) {
 			if n, ok := e.staleSeriesCount(tenant); ok {
 				return n, nil
 			}

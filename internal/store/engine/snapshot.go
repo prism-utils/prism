@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prism-utils/prism/internal/store/segformat"
@@ -34,12 +35,28 @@ var exportBarrier func()
 // miss rows ingested after that export began, which widens its freshness window
 // by at most one export duration — far inside the snapshot ticker's bound.
 func (e *Engine) ExportHotSnapshot(tenant string) error {
-	e.exporting.Store(tenant, struct{}{})
-	defer e.exporting.Delete(tenant)
+	e.beginExport(tenant)
+	defer e.endExport(tenant)
 	_, err, _ := e.exportGroup.Do(tenant, func() (any, error) {
 		return nil, e.exportHotSnapshot(tenant)
 	})
 	return err
+}
+
+func (e *Engine) beginExport(tenant string) {
+	v, _ := e.exporting.LoadOrStore(tenant, &atomic.Int32{})
+	v.(*atomic.Int32).Add(1)
+}
+
+func (e *Engine) endExport(tenant string) {
+	if v, ok := e.exporting.Load(tenant); ok {
+		v.(*atomic.Int32).Add(-1)
+	}
+}
+
+func (e *Engine) snapshotInFlight(tenant string) bool {
+	v, ok := e.exporting.Load(tenant)
+	return ok && v.(*atomic.Int32).Load() > 0
 }
 
 // ExportHotSnapshots writes hot/current.parquet for every tenant with data on disk.

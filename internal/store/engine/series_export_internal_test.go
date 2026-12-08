@@ -37,7 +37,7 @@ func TestHotSeriesCountUsesStaleDuringSnapshot(t *testing.T) {
 		t.Fatalf("count = %d, want 1", n)
 	}
 	now = now.Add(31 * time.Second)
-	eng.exporting.Store(tenant, struct{}{})
+	eng.beginExport(tenant)
 	n, err = eng.HotSeriesCount(tenant)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestHotSeriesCountUsesStaleDuringSnapshot(t *testing.T) {
 	if c := strings.Count(logBuf.String(), "hot series count refresh"); c != 1 {
 		t.Fatalf("refresh count = %d, want 1 (stale during snapshot):\n%s", c, logBuf.String())
 	}
-	eng.exporting.Delete(tenant)
+	eng.endExport(tenant)
 	n, err = eng.HotSeriesCount(tenant)
 	if err != nil {
 		t.Fatal(err)
