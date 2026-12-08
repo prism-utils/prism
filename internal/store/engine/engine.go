@@ -95,7 +95,7 @@ type Engine struct {
 }
 
 type cachedSeries struct {
-	keys   map[string]struct{}
+	count  int64
 	loaded time.Time
 }
 

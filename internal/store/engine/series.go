@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
@@ -18,91 +17,66 @@ func seriesKey(name, labels string) string {
 }
 
 // HotSeriesCount returns distinct (__name__, labels) pairs in hot_current.
+// The COUNT DISTINCT is cached per tenant (TTL or flush); it never retains
+// the key set on the Go heap.
 func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
-	keys, err := e.hotSeriesKeysUncached(tenant)
-	if err != nil {
-		return 0, err
-	}
-	return int64(len(keys)), nil
-}
-
-// CachedHotSeries returns the tenant's hot series set. The DISTINCT scan of
-// hot_current runs at most once per TTL (or after flush). Callers must not
-// mutate the returned map.
-func (e *Engine) CachedHotSeries(tenant string) (map[string]struct{}, error) {
 	e.seriesMu.Lock()
 	cached := e.seriesByTenant[tenant]
 	fresh := cached != nil && e.clock().Sub(cached.loaded) < seriesCacheTTL
 	if fresh {
+		n := cached.count
 		e.seriesMu.Unlock()
-		return cached.keys, nil
+		return n, nil
 	}
 	e.seriesMu.Unlock()
 
-	keys, err := e.hotSeriesKeysUncached(tenant)
+	n, err := e.hotSeriesCountUncached(tenant)
 	if err != nil {
-		return nil, err
-	}
-	set := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		set[k] = struct{}{}
+		return 0, err
 	}
 	e.seriesMu.Lock()
-	e.seriesByTenant[tenant] = &cachedSeries{keys: set, loaded: e.clock()}
+	e.seriesByTenant[tenant] = &cachedSeries{count: n, loaded: e.clock()}
 	e.seriesMu.Unlock()
-	return set, nil
+	return n, nil
 }
 
-// NoteSeries adds keys to the cached set without scanning hot_current.
-func (e *Engine) NoteSeries(tenant string, keys []string) {
-	if len(keys) == 0 {
+// NoteSeriesCount adds n newly admitted series to the cached count.
+func (e *Engine) NoteSeriesCount(tenant string, n int64) {
+	if n == 0 {
 		return
 	}
 	e.seriesMu.Lock()
 	defer e.seriesMu.Unlock()
 	cached := e.seriesByTenant[tenant]
 	if cached == nil {
-		cached = &cachedSeries{keys: make(map[string]struct{}), loaded: e.clock()}
+		cached = &cachedSeries{loaded: e.clock()}
 		e.seriesByTenant[tenant] = cached
 	}
-	for _, k := range keys {
-		cached.keys[k] = struct{}{}
-	}
+	cached.count += n
 }
 
-// InvalidateSeriesCache drops the tenant cache (flush/merge emptied hot).
+// InvalidateSeriesCache drops the tenant count cache (flush/merge emptied hot).
 func (e *Engine) InvalidateSeriesCache(tenant string) {
 	e.seriesMu.Lock()
 	delete(e.seriesByTenant, tenant)
 	e.seriesMu.Unlock()
 }
 
-func (e *Engine) hotSeriesKeysUncached(tenant string) ([]string, error) {
+func (e *Engine) hotSeriesCountUncached(tenant string) (int64, error) {
 	te, err := e.open(tenant)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	te.mu.RLock()
 	defer te.mu.RUnlock()
 	//nolint:gosec // G201: hot table name is a package const.
-	q := fmt.Sprintf(`SELECT DISTINCT "__name__", labels FROM %s`, hotCurrentTable)
-	rows, err := te.db.QueryContext(context.Background(), q)
-	if err != nil {
-		if tableMissing(errString(err)) {
-			return nil, nil
-		}
-		return nil, err
+	q := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT DISTINCT "__name__", labels FROM %s)`, hotCurrentTable)
+	var n int64
+	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
+	if tableMissing(errString(err)) {
+		return 0, nil
 	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var name, labels string
-		if err := rows.Scan(&name, &labels); err != nil {
-			return nil, err
-		}
-		out = append(out, seriesKey(name, labels))
-	}
-	return out, rows.Err()
+	return n, err
 }
 
 // WindowSeriesKeys returns DISTINCT (__name__, labels) in the parquet window
@@ -119,10 +93,43 @@ func (e *Engine) WindowSeriesKeys(parquet []byte) ([]string, error) {
 	return distinctParquetSeries(tmp)
 }
 
-// FilterParquetKeepSeries rewrites parquet so only rows whose series key is in
-// keep remain. keep keys are "__name__" + unit-separator + labels.
-func (e *Engine) FilterParquetKeepSeries(parquet []byte, keep map[string]struct{}) ([]byte, error) {
-	if len(parquet) == 0 || len(keep) == 0 {
+// WindowNewSeriesCount is DISTINCT series in parquet minus those already in
+// hot_current. The count is computed in DuckDB; keys are not loaded in Go.
+func (e *Engine) WindowNewSeriesCount(tenant, parquetPath string) (int64, error) {
+	te, err := e.open(tenant)
+	if err != nil {
+		return 0, err
+	}
+	te.mu.RLock()
+	defer te.mu.RUnlock()
+	var n int64
+	//nolint:gosec // G201: hot table name is a package const; parquet path is server-controlled.
+	q := fmt.Sprintf(`
+		SELECT COUNT(*) FROM (
+			SELECT DISTINCT "__name__", labels FROM read_parquet('%s')
+			EXCEPT
+			SELECT DISTINCT "__name__", labels FROM %s
+		)`, escapePath(parquetPath), hotCurrentTable)
+	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
+	if tableMissing(errString(err)) {
+		return countDistinctParquet(parquetPath)
+	}
+	return n, err
+}
+
+// WindowDistinctCount is COUNT DISTINCT (__name__, labels) in a parquet file.
+func (e *Engine) WindowDistinctCount(parquetPath string) (int64, error) {
+	if parquetPath == "" {
+		return 0, nil
+	}
+	return countDistinctParquet(parquetPath)
+}
+
+// FilterWindowToSeriesLimit rewrites parquet so only series already in
+// hot_current plus up to remaining new series remain. remaining<=0 keeps
+// only series that already exist in hot.
+func (e *Engine) FilterWindowToSeriesLimit(tenant string, parquet []byte, remaining int64) ([]byte, error) {
+	if len(parquet) == 0 {
 		return nil, nil
 	}
 	in, err := writeBytesTemp(parquet, "*.parquet")
@@ -130,6 +137,25 @@ func (e *Engine) FilterParquetKeepSeries(parquet []byte, keep map[string]struct{
 		return nil, err
 	}
 	defer func() { _ = os.Remove(in) }()
+	return e.filterWindowFile(tenant, in, remaining)
+}
+
+// FilterWindowPath is FilterWindowToSeriesLimit for an on-disk parquet file.
+func (e *Engine) FilterWindowPath(tenant, parquetPath string, remaining int64) ([]byte, error) {
+	if parquetPath == "" {
+		return nil, nil
+	}
+	return e.filterWindowFile(tenant, parquetPath, remaining)
+}
+
+func (e *Engine) filterWindowFile(tenant, parquetPath string, remaining int64) ([]byte, error) {
+	if remaining < 0 {
+		remaining = 0
+	}
+	te, err := e.open(tenant)
+	if err != nil {
+		return nil, err
+	}
 	out, err := os.CreateTemp("", "keep-*.parquet")
 	if err != nil {
 		return nil, err
@@ -141,22 +167,50 @@ func (e *Engine) FilterParquetKeepSeries(parquet []byte, keep map[string]struct{
 	}
 	defer func() { _ = os.Remove(outPath) }()
 
-	lits := make([]string, 0, len(keep))
-	for k := range keep {
-		lits = append(lits, sqlLit(k))
+	newPred := "FALSE"
+	if remaining > 0 {
+		newPred = fmt.Sprintf(`("__name__", labels) IN (
+			SELECT "__name__", labels FROM (
+				SELECT DISTINCT "__name__", labels FROM read_parquet('%s')
+				EXCEPT
+				SELECT DISTINCT "__name__", labels FROM %s
+			) LIMIT %d
+		)`, escapePath(parquetPath), hotCurrentTable, remaining)
 	}
-	connector, err := duckdb.NewConnector("", nil)
+	te.mu.RLock()
+	defer te.mu.RUnlock()
+	//nolint:gosec // G201: hot table name is a package const; parquet path is server-controlled.
+	q := fmt.Sprintf(`COPY (
+		SELECT * FROM read_parquet('%s')
+		WHERE ("__name__", labels) IN (SELECT DISTINCT "__name__", labels FROM %s)
+		   OR (%s)
+	) TO '%s' (FORMAT PARQUET)`, escapePath(parquetPath), hotCurrentTable, newPred, escapePath(outPath))
+	if _, err := te.db.ExecContext(context.Background(), q); err != nil {
+		if tableMissing(errString(err)) {
+			return filterWindowNoHot(parquetPath, outPath, remaining)
+		}
+		return nil, err
+	}
+	return os.ReadFile(outPath)
+}
+
+func filterWindowNoHot(inPath, outPath string, remaining int64) ([]byte, error) {
+	if remaining <= 0 {
+		return nil, nil
+	}
+	db, closer, err := openEphemeralSQL()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = connector.Close() }()
-	db := sql.OpenDB(connector)
-	defer func() { _ = db.Close() }()
-	//nolint:gosec // G201: parquet paths are server-owned temp files; keys are quoted.
+	defer closer()
+	//nolint:gosec // G201: parquet paths are server-owned temp files.
 	q := fmt.Sprintf(`COPY (
 		SELECT * FROM read_parquet('%s')
-		WHERE ("__name__" || CHR(31) || labels) IN (%s)
-	) TO '%s' (FORMAT PARQUET)`, escapePath(in), strings.Join(lits, ","), escapePath(outPath))
+		WHERE ("__name__", labels) IN (
+			SELECT DISTINCT "__name__", labels FROM read_parquet('%s')
+			LIMIT %d
+		)
+	) TO '%s' (FORMAT PARQUET)`, escapePath(inPath), escapePath(inPath), remaining, escapePath(outPath))
 	if _, err := db.ExecContext(context.Background(), q); err != nil {
 		return nil, err
 	}
@@ -191,20 +245,17 @@ func (e *Engine) SeriesCountUnionWindow(tenant string, parquet []byte) (int64, e
 		)`, hotCurrentTable, escapePath(tmp))
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
-		keys, kerr := distinctParquetSeries(tmp)
-		return int64(len(keys)), kerr
+		return countDistinctParquet(tmp)
 	}
 	return n, err
 }
 
 func distinctParquetSeries(path string) ([]string, error) {
-	connector, err := duckdb.NewConnector("", nil)
+	db, closer, err := openEphemeralSQL()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = connector.Close() }()
-	db := sql.OpenDB(connector)
-	defer func() { _ = db.Close() }()
+	defer closer()
 	//nolint:gosec // G201: parquet path is a server-owned temp file.
 	q := fmt.Sprintf(`SELECT DISTINCT "__name__", labels FROM read_parquet('%s')`, escapePath(path))
 	rows, err := db.QueryContext(context.Background(), q)
@@ -223,8 +274,29 @@ func distinctParquetSeries(path string) ([]string, error) {
 	return out, rows.Err()
 }
 
-func sqlLit(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+func countDistinctParquet(path string) (int64, error) {
+	db, closer, err := openEphemeralSQL()
+	if err != nil {
+		return 0, err
+	}
+	defer closer()
+	//nolint:gosec // G201: parquet path is a server-owned temp file.
+	q := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT DISTINCT "__name__", labels FROM read_parquet('%s'))`, escapePath(path))
+	var n int64
+	err = db.QueryRowContext(context.Background(), q).Scan(&n)
+	return n, err
+}
+
+func openEphemeralSQL() (*sql.DB, func(), error) {
+	connector, err := duckdb.NewConnector("", nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	db := sql.OpenDB(connector)
+	return db, func() {
+		_ = db.Close()
+		_ = connector.Close()
+	}, nil
 }
 
 func writeBytesTemp(body []byte, pattern string) (string, error) {

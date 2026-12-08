@@ -75,7 +75,7 @@ func TestSeriesCountUnionWindowDoesNotInsert(t *testing.T) {
 	}
 }
 
-func TestCachedHotSeriesInvalidatesOnFlush(t *testing.T) {
+func TestHotSeriesCountInvalidatesOnFlush(t *testing.T) {
 	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Millisecond}, time.Now)
 	t.Cleanup(func() { _ = eng.Close() })
 	tenant := "user-6f3a9c2b-apps"
@@ -89,43 +89,48 @@ func TestCachedHotSeriesInvalidatesOnFlush(t *testing.T) {
 	if _, err := eng.Ingest(tenant, bytes.NewReader(raw)); err != nil {
 		t.Fatal(err)
 	}
-	set, err := eng.CachedHotSeries(tenant)
+	n, err := eng.HotSeriesCount(tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set) != 1 {
-		t.Fatalf("cached = %d, want 1", len(set))
+	if n != 1 {
+		t.Fatalf("count = %d, want 1", n)
 	}
 	eng.InvalidateSeriesCache(tenant)
-	set, err = eng.CachedHotSeries(tenant)
+	n, err = eng.HotSeriesCount(tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set) != 1 {
-		t.Fatalf("reload after invalidate = %d, want 1 (hot still has the series until flush)", len(set))
+	if n != 1 {
+		t.Fatalf("reload after invalidate = %d, want 1 (hot still has the series until flush)", n)
 	}
 }
 
-func TestFilterParquetKeepSeriesDropsOtherNames(t *testing.T) {
+func TestFilterWindowToSeriesLimitDropsNewWhenRemainingZero(t *testing.T) {
 	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour}, time.Now)
 	t.Cleanup(func() { _ = eng.Close() })
-	path := testparquet.WriteWindow(t, t.TempDir(), "w.parquet", []testparquet.Row{
+	tenant := "user-6f3a9c2b-apps"
+	first := testparquet.WriteWindow(t, t.TempDir(), "a.parquet", []testparquet.Row{
 		{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1},
-		{Name: "up", Labels: `{"job":"b"}`, Value: 1, TimestampMs: 2},
+	})
+	fa, err := os.Open(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(tenant, fa); err != nil {
+		t.Fatal(err)
+	}
+	_ = fa.Close()
+
+	path := testparquet.WriteWindow(t, t.TempDir(), "w.parquet", []testparquet.Row{
+		{Name: "up", Labels: `{"job":"a"}`, Value: 2, TimestampMs: 2},
+		{Name: "up", Labels: `{"job":"b"}`, Value: 1, TimestampMs: 3},
 	})
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := eng.WindowSeriesKeys(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 2 {
-		t.Fatalf("keys = %d, want 2", len(keys))
-	}
-	keep := map[string]struct{}{keys[0]: {}}
-	out, err := eng.FilterParquetKeepSeries(raw, keep)
+	out, err := eng.FilterWindowToSeriesLimit(tenant, raw, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +139,7 @@ func TestFilterParquetKeepSeriesDropsOtherNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(kept) != 1 {
-		t.Fatalf("filtered keys = %d, want 1", len(kept))
+		t.Fatalf("filtered keys = %d, want 1 (known series only)", len(kept))
 	}
 }
 

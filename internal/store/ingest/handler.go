@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/prism-utils/prism/internal/duckdbfile"
@@ -71,23 +72,32 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 			return
 		}
 
-		var quotaPayload []byte
+		var spilled int64
 		if cfg.quotaEnabled() {
-			quotaPayload, err = io.ReadAll(stream)
-			if err != nil {
-				writeIngestError(w, logger, ns, artifact, "ingest read failed", err)
+			path, nBody, spillErr := spillToTemp(stream)
+			if spillErr != nil {
+				writeIngestError(w, logger, ns, artifact, "ingest read failed", spillErr)
 				return
 			}
+			defer func() { _ = os.Remove(path) }()
+			spilled = nBody
 			//nolint:contextcheck // series peek uses engine's own DB context
-			ok, land := admitQuota(cfg, eng, logger, ns, quotaPayload, isDuckDB)
+			ok, land := admitQuotaFile(cfg, eng, logger, ns, path, nBody, isDuckDB)
 			if !ok {
 				http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
 				return
 			}
 			if land != nil {
-				quotaPayload = land
+				stream = bytes.NewReader(land)
+			} else {
+				f, openErr := os.Open(path)
+				if openErr != nil {
+					writeIngestError(w, logger, ns, artifact, "ingest read failed", openErr)
+					return
+				}
+				defer func() { _ = f.Close() }()
+				stream = f
 			}
-			stream = bytes.NewReader(quotaPayload)
 		}
 
 		var n int64
@@ -102,8 +112,8 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 			writeIngestError(w, logger, ns, artifact, "ingest failed", err)
 			return
 		}
-		if len(quotaPayload) > 0 {
-			commitQuotaBytes(cfg, ns, int64(len(quotaPayload)))
+		if spilled > 0 {
+			commitQuotaBytes(cfg, ns, spilled)
 		}
 		if n == 0 {
 			w.WriteHeader(http.StatusNoContent)
