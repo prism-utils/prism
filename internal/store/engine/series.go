@@ -128,7 +128,7 @@ func (e *Engine) WindowSeriesKeys(parquet []byte) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = os.Remove(tmp) }()
-	return distinctParquetSeries(tmp)
+	return distinctParquetSeries(e.cfg.MemoryLimit, e.cfg.Threads, tmp)
 }
 
 // WindowNewSeriesCount is DISTINCT series in parquet minus those already in
@@ -151,7 +151,7 @@ func (e *Engine) WindowNewSeriesCount(tenant, parquetPath string) (int64, error)
 	start := e.clock()
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
-		return countDistinctParquet(parquetPath)
+		return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath)
 	}
 	if err != nil {
 		return 0, err
@@ -166,7 +166,7 @@ func (e *Engine) WindowDistinctCount(parquetPath string) (int64, error) {
 	if parquetPath == "" {
 		return 0, nil
 	}
-	return countDistinctParquet(parquetPath)
+	return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath)
 }
 
 // FilterWindowToSeriesLimit rewrites parquet so only series already in
@@ -231,18 +231,18 @@ func (e *Engine) filterWindowFile(tenant, parquetPath string, remaining int64) (
 	) TO '%s' (FORMAT PARQUET)`, escapePath(parquetPath), hotCurrentTable, newPred, escapePath(outPath))
 	if _, err := te.db.ExecContext(context.Background(), q); err != nil {
 		if tableMissing(errString(err)) {
-			return filterWindowNoHot(parquetPath, outPath, remaining)
+			return filterWindowNoHot(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath, outPath, remaining)
 		}
 		return nil, err
 	}
 	return os.ReadFile(outPath)
 }
 
-func filterWindowNoHot(inPath, outPath string, remaining int64) ([]byte, error) {
+func filterWindowNoHot(memoryLimit string, threads int, inPath, outPath string, remaining int64) ([]byte, error) {
 	if remaining <= 0 {
 		return nil, nil
 	}
-	db, closer, err := openEphemeralSQL()
+	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return nil, err
 	}
@@ -289,13 +289,13 @@ func (e *Engine) SeriesCountUnionWindow(tenant string, parquet []byte) (int64, e
 		)`, hotCurrentTable, escapePath(tmp))
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
-		return countDistinctParquet(tmp)
+		return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, tmp)
 	}
 	return n, err
 }
 
-func distinctParquetSeries(path string) ([]string, error) {
-	db, closer, err := openEphemeralSQL()
+func distinctParquetSeries(memoryLimit string, threads int, path string) ([]string, error) {
+	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return nil, err
 	}
@@ -318,8 +318,8 @@ func distinctParquetSeries(path string) ([]string, error) {
 	return out, rows.Err()
 }
 
-func countDistinctParquet(path string) (int64, error) {
-	db, closer, err := openEphemeralSQL()
+func countDistinctParquet(memoryLimit string, threads int, path string) (int64, error) {
+	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return 0, err
 	}
@@ -331,8 +331,12 @@ func countDistinctParquet(path string) (int64, error) {
 	return n, err
 }
 
-func openEphemeralSQL() (*sql.DB, func(), error) {
-	connector, err := duckdb.NewConnector("", nil)
+func openEphemeralSQL(memoryLimit string, threads int) (*sql.DB, func(), error) {
+	mem := memoryLimit
+	if mem == "" {
+		mem = defaultEphemeralMemoryLimit
+	}
+	connector, err := duckdb.NewConnector("", duckdbSettingsInit(threads, mem))
 	if err != nil {
 		return nil, nil, err
 	}

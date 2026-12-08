@@ -790,7 +790,7 @@ see [`STORE.md`](STORE.md).
 | `COMPACT_AGE_CATCHUP_MAX_BYTES` | bytes | `256Mi` | Catch-up pack cap. Lower this when DuckDB COPY of a 256Mi pack OOMs; files larger than the cap are skipped so later files can still pack. |
 | `COMPACT_FILE` | path | _(empty)_ | YAML named compact policies (`compact.policies[]`: `name`, `tier`, `olderThan`, `newerThan`, `bucket` none\|hour\|day UTC, `maxSources` ≥ 2, `maxBytes` > 0, `every`). Unset/empty = no named policies. Invalid or duplicate names fail start. See [`STORE.md`](STORE.md#tiered-compaction-internalstoremerge). |
 | `DATA_DIR` | string | `/data` | Shared data root for all tenants. |
-| `DUCKDB_MEMORY_LIMIT` | string | _(empty)_ | DuckDB `memory_limit` for tenant engines, `/sql` sandboxes, merge, and rollup workers when set. Unset ⇒ DuckDB default (~80% RAM per instance). |
+| `DUCKDB_MEMORY_LIMIT` | string | _(empty)_ | DuckDB `memory_limit` for tenant engines, `/sql` sandboxes, merge, rollup, and ephemeral parquet SQL (COUNT DISTINCT / window filter) when set. Unset ⇒ DuckDB default (~80% RAM) on the engine; ephemeral parquet SQL still SETs `128MB`. |
 | `DUCKDB_THREADS` | int | `0` (unset) | DuckDB `threads` when `> 0` on **merge/lifecycle** (and query when `QUERY_DUCKDB_THREADS` unset). Unset ⇒ DuckDB default. Keep at `1` on small memory envelopes. |
 | `QUERY_DUCKDB_THREADS` | int | _(falls back to `DUCKDB_THREADS`)_ | DuckDB `threads` for `/sql`, Loki, and PromQL sandboxes only. When the logs open set exceeds 500 files, sandboxes fall back to 1 thread. |
 | `E2E_EXPOSE_QUERY_SQL` | string | _(empty — off)_ | When `1`, structured query JSON includes generated SQL (e2e/regression only). |
@@ -836,6 +836,8 @@ see [`STORE.md`](STORE.md).
 | `PROMQL_MAX_SAMPLES` | int | `50000000` | Max samples a single PromQL query may load into memory (mirrors Prometheus `--query.max-samples`); exceeding returns `422`. |
 | `PROMQL_TIMEOUT_SECONDS` | int (seconds) | `30` | Per-query timeout for the PromQL API. |
 | `PRISM_DEV_PROFILE` | string | _(empty)_ | Documented local/dev allow-list for open ingest. Values `dev`, `test`, `local`, `true`, `1` let process start with unset `AUTH_MODE` (resolved `none`). Production must not set this. |
+| `PRISM_PPROF_ADDR` | string | `127.0.0.1:6060` | Bind address for the dedicated pprof listener. Ignored unless `PRISM_PPROF_ENABLED` (or `-pprof`) is on. Never mounted on `LISTEN_ADDR` / `ADMIN_LISTEN_ADDR`. Override with `-pprof-addr`. |
+| `PRISM_PPROF_ENABLED` | bool | `false` | When `true` (or `-pprof`), serve `/debug/pprof` on `PRISM_PPROF_ADDR` only. Off by default. |
 | `QUERY_HOT_ONLY` | bool | `false` | When `true`, structured query, `/sql`, and PromQL sandboxes union only the hot snapshot (no tier/rollup files). A request cannot widen this. When `false`, those planes still skip files whose catalog `[min_ts, max_ts]` misses the query window, and auto-select the snapshot when the window sits inside snapshot coverage (stats first; `HOT_WINDOW_*` only if stats are missing). |
 | `RETENTION_DAYS` | int | `15` | Delete metrics tier segments, rollups, log windows, published hot snapshots, and engine hot rows strictly older than this window. Empty/corrupt rollups are deleted without aborting the tick; per-tenant errors are logged and skipped. Live `engine.duckdb` is not unlinked. |
 | `RETENTION_TICK_HOURS` | int (hours) | `1` | Retention ticker interval when `RETENTION_TICK_SECONDS` is unset. |

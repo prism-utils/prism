@@ -44,8 +44,11 @@ With `RUN_JOBS=false`, the merge/rollup term drops to zero (see below).
 ## `DUCKDB_MEMORY_LIMIT` — meaning and scaling
 
 When set, DuckDB applies `SET memory_limit='…'` on every governed instance
-(tenant engine, `/sql` sandbox, merge, rollup). When **unset**, DuckDB defaults
-to roughly **80% of host RAM** per instance — always set this in containers.
+(tenant engine, `/sql` sandbox, merge, rollup, and ephemeral parquet SQL used
+for COUNT DISTINCT / window filter). When **unset**, DuckDB defaults
+to roughly **80% of host RAM** per instance on the engine — always set this in
+containers. Ephemeral parquet SQL still SETs `128MB` when the engine limit is
+unset so a COUNT DISTINCT cannot inherit host RAM.
 
 | Query shape | Memory growth |
 |---|---|

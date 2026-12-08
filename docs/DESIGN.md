@@ -478,8 +478,10 @@ these outputs produce are frozen and versioned as a consumer-facing contract in
   errors for expected conditions (EOF, config-not-found).
 - **Self-observability**: structured logs via `log/slog`; internal metrics
   (records in/out/dropped, batch sizes, bytes emitted, output latency, retries)
-  exposed via an optional Prometheus endpoint. `pprof` behind a flag is not implemented
-  (do not add ungated pprof). These are
+  exposed via an optional Prometheus endpoint. `pprof` is off by default
+  (`PRISM_PPROF_ENABLED`); when enabled it serves `/debug/pprof` only on an
+  internal listener (`PRISM_PPROF_ADDR`, default `127.0.0.1:6060`), never on the
+  public ingest/query mux. These are
   first-class because "silent zero-data" is the failure mode we most fear.
 
 ---
@@ -555,7 +557,7 @@ internal/
   processor/{summary,template}/    # built-ins in this cut (ml, script deferred)
   encoder/{raw,parquet,json}/
   output/{stdout,file,http}/
-  obs/                     # slog + metrics; pprof wiring is not implemented
+  obs/                     # slog + metrics (store pprof is a gated internal listener, not this package)
   components/              # Default() assembler: registers the built-ins
 pkg/                       # (only if we ever expose a stable public API)
 ```

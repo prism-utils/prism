@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # 768Mi pod soak of prism-store against a *copy* of the admin hot store.
 # hostPath is /tmp/soak-runs/<label>/data — never /var/lib/homelab/prism-store.
+#
+# STRESS=1: HOT_SNAPSHOT_SECONDS=5 and POST /sql COUNT DISTINCT each ingest
+# so snapshot + distinct overlap under load (the 1.0.31 OOM shape).
 set -euo pipefail
 
 LABEL="${LABEL:?}"
@@ -12,9 +15,14 @@ PORT="${PORT:-18080}"
 DURATION_SEC="${DURATION_SEC:-1800}"
 INGEST_EVERY_SEC="${INGEST_EVERY_SEC:-10}"
 LIMITS="${LIMITS:-1}"
+STRESS="${STRESS:-0}"
 WINDOW="${WINDOW:-/tmp/soak-ingest/window.parquet}"
 TENANT="${TENANT:-user-fknjdouh-apps}"
 PF_LOG="${ROOT}/port-forward.log"
+SNAP_SEC=15
+if [[ "$STRESS" == "1" ]]; then
+  SNAP_SEC=5
+fi
 
 if [[ ! -d "$SRC/$TENANT" ]]; then
   echo "missing copy $SRC/$TENANT" >&2
@@ -80,7 +88,7 @@ spec:
         - name: HOT_WINDOW_MINUTES
           value: "1440"
         - name: HOT_SNAPSHOT_SECONDS
-          value: "15"
+          value: "${SNAP_SEC}"
         - name: HOT_SEGMENT_FORMAT
           value: duckdb
         - name: DUCKDB_MEMORY_LIMIT
@@ -217,6 +225,14 @@ while [[ $elapsed -lt $DURATION_SEC ]]; do
       echo "ingest http=$code at ${elapsed}s $(head -c 200 /tmp/soak-ingest-body-${LABEL}.txt)" >>"$ROOT/ingest-errors.log"
     fi
     next_ingest=$((now + INGEST_EVERY_SEC))
+    if [[ "$STRESS" == "1" ]]; then
+      sql_code=$(curl -sS -o /tmp/soak-sql-body-${LABEL}.txt -w '%{http_code}' \
+        -H 'Content-Type: application/json' \
+        --data '{"sql":"SELECT COUNT(*) FROM (SELECT DISTINCT \"__name__\", labels FROM metrics)"}' \
+        --max-time 60 \
+        "http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/sql" || echo 000)
+      echo "sql http=$sql_code at ${elapsed}s" >>"$ROOT/sql-stress.log"
+    fi
   fi
   sample "$elapsed"
   sleep 5

@@ -31,6 +31,9 @@
 // file series with METRICS_PER_TENANT=true (default false). Extra memory-debug series (cgroup,
 // DuckDB open counts by role, per-job RSS/heap snapshots) are off by default;
 // set MEMORY_OBSERVE=true while metrics are enabled to register them.
+// pprof: off by default. PRISM_PPROF_ENABLED=true or -pprof serves
+// /debug/pprof only on PRISM_PPROF_ADDR (default 127.0.0.1:6060), never on
+// the public ingest/query mux.
 // Background jobs: set RUN_JOBS=false to skip all lifecycle maintenance
 // (snapshot, flush, merge, rollups, retention). Default true. Ingest and query
 // still run; hot data will not flush or compact and retention will not delete.
@@ -85,6 +88,7 @@ import (
 	"github.com/prism-utils/prism/internal/store/materialize"
 	"github.com/prism-utils/prism/internal/store/merge"
 	"github.com/prism-utils/prism/internal/store/metrics"
+	"github.com/prism-utils/prism/internal/store/pprofhttp"
 	"github.com/prism-utils/prism/internal/store/query"
 	"github.com/prism-utils/prism/internal/store/queue"
 	"github.com/prism-utils/prism/internal/store/segformat"
@@ -142,6 +146,8 @@ const (
 type serverConfig struct {
 	listenAddr                    string
 	adminListenAddr               string
+	pprofEnabled                  bool
+	pprofAddr                     string
 	flightAddr                    string
 	dataDir                       string
 	coldDir                       string
@@ -212,6 +218,8 @@ func loadConfig() serverConfig {
 	c := serverConfig{
 		listenAddr:                    envOr("LISTEN_ADDR", defaultListenAddr),
 		adminListenAddr:               os.Getenv("ADMIN_LISTEN_ADDR"),
+		pprofEnabled:                  envBool("PRISM_PPROF_ENABLED", false),
+		pprofAddr:                     envOr("PRISM_PPROF_ADDR", pprofhttp.DefaultAddr),
 		adminToken:                    os.Getenv("ADMIN_TOKEN"),
 		flightAddr:                    os.Getenv("FLIGHT_ADDR"),
 		dataDir:                       envOr("DATA_DIR", defaultDataDir),
@@ -421,6 +429,42 @@ func envDuration(key string, def time.Duration) time.Duration {
 		}
 	}
 	return def
+}
+
+func startPprof(ctx context.Context, cfg *serverConfig, logger *slog.Logger, errCh chan<- error) (*http.Server, error) {
+	ln, srv, err := pprofhttp.Open(ctx, cfg.pprofEnabled, cfg.pprofAddr)
+	if err != nil {
+		return nil, fmt.Errorf("pprof listen: %w", err)
+	}
+	if srv == nil {
+		return nil, nil
+	}
+	go func() {
+		logger.Info("prism-store pprof listening", "addr", ln.Addr().String())
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("pprof listen: %w", err)
+		}
+	}()
+	return srv, nil
+}
+
+func applyPprofCLI(cfg *serverConfig, args []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-pprof" || a == "--pprof":
+			cfg.pprofEnabled = true
+		case strings.HasPrefix(a, "-pprof-addr="):
+			cfg.pprofAddr = strings.TrimPrefix(a, "-pprof-addr=")
+		case strings.HasPrefix(a, "--pprof-addr="):
+			cfg.pprofAddr = strings.TrimPrefix(a, "--pprof-addr=")
+		case a == "-pprof-addr" || a == "--pprof-addr":
+			if i+1 < len(args) {
+				i++
+				cfg.pprofAddr = args[i]
+			}
+		}
+	}
 }
 
 func envBool(key string, def bool) bool {
@@ -740,7 +784,11 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	pprofSrv, err := startPprof(ctx, cfg, logger, errCh)
+	if err != nil {
+		return err
+	}
 	go func() {
 		logger.Info("prism-store listening",
 			"mode", "cluster",
@@ -759,6 +807,9 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 			defer shutdownCancel()
 			_ = srv.Shutdown(shutdownCtx)
+			if pprofSrv != nil {
+				_ = pprofSrv.Shutdown(shutdownCtx)
+			}
 			return err
 		}
 	}
@@ -767,6 +818,11 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("pprof shutdown: %w", err)
+		}
 	}
 	logger.Info("prism-store stopped")
 	return nil
@@ -909,7 +965,11 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		}
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
+	pprofSrv, err := startPprof(ctx, cfg, logger, errCh)
+	if err != nil {
+		return err
+	}
 	go func() {
 		logger.Info("prism-store listening",
 			"mode", cfg.mode,
@@ -949,6 +1009,9 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 			if adminSrv != nil {
 				_ = adminSrv.Shutdown(shutdownCtx)
 			}
+			if pprofSrv != nil {
+				_ = pprofSrv.Shutdown(shutdownCtx)
+			}
 			return err
 		}
 	}
@@ -961,6 +1024,11 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 	if adminSrv != nil {
 		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("admin shutdown: %w", err)
+		}
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("pprof shutdown: %w", err)
 		}
 	}
 	if flightDone != nil {
@@ -1054,6 +1122,7 @@ func main() {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := loadConfig()
+	applyPprofCLI(&cfg, os.Args[1:])
 	if err := cfg.validateSegmentFormats(); err != nil {
 		logger.Error("prism-store config", "err", err)
 		os.Exit(1)
