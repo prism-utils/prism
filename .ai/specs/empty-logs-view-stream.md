@@ -48,6 +48,7 @@ keep-list so kubelet scrapes can be bounded when re-enabled.
 - [x] Empty-tenant Grafana volume SQL (`coalesce(stream,'') ~ …`) returns HTTP 200 and zero rows
 - [x] Last-hour window with no files in range returns HTTP 200 (not 400)
 - [x] Loki empty tenant `{job="prism", stream=~".*"}` stays HTTP 200 empty
+- [x] Loki last-hour Grafana raw-logs matcher with stalled ingest is HTTP 200 empty (`result:[]`)
 - [x] Prometheus parser `keep` retains only listed `__name__` values
 - [x] Empty `keep` still parses every sample
 - [x] Tests written first (a `test:` commit precedes implementation)

@@ -480,6 +480,32 @@ func TestLokiEmptyTenantEmptySuccess(t *testing.T) {
 	}
 }
 
+// TestLokiLastHourGrafanaRawLogsEmpty reproduces homelab-apps#1020: Grafana
+// prism-logs "Raw logs" over a last-hour window when ingest has stalled
+// (historical files exist, none in the window) must be HTTP 200 empty streams.
+func TestLokiLastHourGrafanaRawLogsEmpty(t *testing.T) {
+	dataDir := t.TempDir()
+	landLokiRaw(t, dataDir, lokiTenant, "old.parquet", lokiBase, []testparquet.LogRow{
+		{Message: "disk full on /dev/sda1", Format: "none"},
+	})
+	srv := lokiServer(t, lokiConfig(dataDir))
+	expr := `{job="prism", format=~".*", stream=~".*"}`
+	u := srv.URL + "/" + lokiTenant + "/loki/api/v1/query_range" +
+		"?query=" + url.QueryEscape(expr) +
+		"&start=" + nsStr(lokiBase.Add(23*time.Hour)) +
+		"&end=" + nsStr(lokiBase.Add(24*time.Hour))
+	status, env := lokiGet(t, u)
+	if status != http.StatusOK || env.Status != "success" {
+		t.Fatalf("query_range status=%d env=%+v", status, env)
+	}
+	if streams := lokiStreams(t, env); len(streams) != 0 {
+		t.Fatalf("last-hour raw logs streams = %+v, want empty", streams)
+	}
+	if !strings.Contains(string(env.Data), `"result":[]`) {
+		t.Fatalf("empty result must serialize as [], got %s", env.Data)
+	}
+}
+
 func TestLokiUnknownTenant404(t *testing.T) {
 	dataDir := t.TempDir()
 	seedLokiLogs(t, dataDir)
