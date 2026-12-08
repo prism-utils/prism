@@ -158,9 +158,14 @@ func TestIngestSeriesLimitLogLine(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}})
-	defer closeResp(t, resp)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("first: want 204, got %d", resp.StatusCode)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 	resp2 := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"b"}`, Value: 1, TimestampMs: 2}})
-	defer closeResp(t, resp2)
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("want 429, got %d", resp2.StatusCode)
 	}
