@@ -3,6 +3,7 @@ package ingest
 import (
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/prism-utils/prism/internal/store/engine"
 )
@@ -19,46 +20,65 @@ type DropRecorder interface {
 	RecordIngestDrop(reason string)
 }
 
-// byteTracker remembers accepted ingest bytes per tenant for the process
-// lifetime. Limits are a flood brake, not a durable quota.
-type byteTracker struct {
-	mu   sync.Mutex
-	used map[string]int64
+// byteRate is a per-tenant token bucket that refills to capacity once per
+// minute. Rejected windows do not consume tokens.
+type byteRate struct {
+	mu     sync.Mutex
+	tokens map[string]float64
+	last   map[string]time.Time
 }
 
-func (t *byteTracker) wouldExceed(tenant string, add, max int64) bool {
-	if max <= 0 {
+func (b *byteRate) admit(tenant string, n, capacity int64, now time.Time) bool {
+	if capacity <= 0 {
+		return true
+	}
+	if b.tokens == nil {
+		b.tokens = make(map[string]float64)
+		b.last = make(map[string]time.Time)
+	}
+	refillPerSec := float64(capacity) / 60
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tok := float64(capacity)
+	if last, ok := b.last[tenant]; ok {
+		elapsed := now.Sub(last).Seconds()
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		tok = b.tokens[tenant] + elapsed*refillPerSec
+		if tok > float64(capacity) {
+			tok = float64(capacity)
+		}
+	}
+	if float64(n) > tok {
+		b.tokens[tenant] = tok
+		b.last[tenant] = now
 		return false
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.used[tenant]+add > max
+	b.tokens[tenant] = tok - float64(n)
+	b.last[tenant] = now
+	return true
 }
 
-func (t *byteTracker) add(tenant string, n int64) {
-	if n <= 0 {
-		return
-	}
-	t.mu.Lock()
-	if t.used == nil {
-		t.used = make(map[string]int64)
-	}
-	t.used[tenant] += n
-	t.mu.Unlock()
-}
-
-func (c *Config) tracker() *byteTracker {
+func (c *Config) rate() *byteRate {
 	if c == nil {
 		return nil
 	}
 	if c.Bytes == nil {
-		c.Bytes = &byteTracker{used: make(map[string]int64)}
+		c.Bytes = &byteRate{tokens: make(map[string]float64), last: make(map[string]time.Time)}
 	}
 	return c.Bytes
 }
 
+func (c *Config) now() time.Time {
+	if c != nil && c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
 func (c *Config) quotaEnabled() bool {
-	return c != nil && (c.MaxSeriesPerTenant > 0 || c.MaxIngestBytesPerTenant > 0)
+	return c != nil && (c.MaxSeriesPerTenant > 0 || c.MaxIngestBytesPerTenantPerMin > 0)
 }
 
 func dropOverLimit(cfg *Config, logger *slog.Logger, ns, reason string, used, limit int64) {
@@ -71,38 +91,93 @@ func dropOverLimit(cfg *Config, logger *slog.Logger, ns, reason string, used, li
 	}
 }
 
-// admitQuota returns false when the window must be dropped (429) and not landed.
-func admitQuota(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns string, payload []byte, isDuckDB bool) bool {
+// admitQuota applies metrics-only flood brakes. Logs and alert-events must not
+// call this. ok=false means 429 the whole window. land is the (possibly
+// series-filtered) body to insert; nil land with ok=true means use payload.
+func admitQuota(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns string, payload []byte, isDuckDB bool) (ok bool, land []byte) {
 	if !cfg.quotaEnabled() {
-		return true
+		return true, nil
 	}
 	n := int64(len(payload))
-	if cfg.MaxIngestBytesPerTenant > 0 {
-		tr := cfg.tracker()
-		if tr.wouldExceed(ns, n, cfg.MaxIngestBytesPerTenant) {
-			dropOverLimit(cfg, logger, ns, DropReasonBytes, 0, cfg.MaxIngestBytesPerTenant)
-			return false
+	if cfg.MaxIngestBytesPerTenantPerMin > 0 {
+		if !cfg.rate().admit(ns, n, cfg.MaxIngestBytesPerTenantPerMin, cfg.now()) {
+			dropOverLimit(cfg, logger, ns, DropReasonBytes, n, cfg.MaxIngestBytesPerTenantPerMin)
+			return false, nil
 		}
 	}
-	if cfg.MaxSeriesPerTenant > 0 && eng != nil && !isDuckDB && n > 0 {
-		count, err := eng.SeriesCountUnionWindow(ns, payload)
-		if err != nil {
-			if logger != nil {
-				logger.Error("ingest series count failed", "ns", ns, "err", err)
-			}
-			return true
-		}
-		if count > cfg.MaxSeriesPerTenant {
-			dropOverLimit(cfg, logger, ns, DropReasonSeries, count, cfg.MaxSeriesPerTenant)
-			return false
-		}
+	if cfg.MaxSeriesPerTenant <= 0 || eng == nil || isDuckDB || n == 0 {
+		return true, nil
 	}
-	return true
+	filtered, dropped, err := filterNewSeriesOverLimit(eng, ns, payload, cfg.MaxSeriesPerTenant)
+	if err != nil {
+		if logger != nil {
+			logger.Error("ingest series filter failed", "ns", ns, "err", err)
+		}
+		dropOverLimit(cfg, logger, ns, DropReasonSeries, 0, cfg.MaxSeriesPerTenant)
+		return false, nil
+	}
+	if dropped > 0 {
+		dropOverLimit(cfg, logger, ns, DropReasonSeries, int64(dropped), cfg.MaxSeriesPerTenant)
+	}
+	if filtered == nil && dropped > 0 {
+		return false, nil
+	}
+	if filtered != nil {
+		return true, filtered
+	}
+	return true, nil
+}
+
+func filterNewSeriesOverLimit(eng *engine.Engine, ns string, payload []byte, limit int64) (filtered []byte, dropped int, err error) {
+	window, err := eng.WindowSeriesKeys(payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(window) == 0 {
+		return nil, 0, nil
+	}
+	cached, err := eng.CachedHotSeries(ns)
+	if err != nil {
+		return nil, 0, err
+	}
+	remaining := limit - int64(len(cached))
+	if remaining < 0 {
+		remaining = 0
+	}
+	keep := make(map[string]struct{}, len(window))
+	var newKept []string
+	for _, k := range window {
+		if _, ok := cached[k]; ok {
+			keep[k] = struct{}{}
+			continue
+		}
+		if remaining > 0 {
+			keep[k] = struct{}{}
+			newKept = append(newKept, k)
+			remaining--
+			continue
+		}
+		dropped++
+	}
+	if dropped == 0 {
+		eng.NoteSeries(ns, newKept)
+		return nil, 0, nil
+	}
+	if len(keep) == 0 {
+		return nil, dropped, nil
+	}
+	out, err := eng.FilterParquetKeepSeries(payload, keep)
+	if err != nil {
+		return nil, dropped, err
+	}
+	eng.NoteSeries(ns, newKept)
+	return out, dropped, nil
 }
 
 func commitQuotaBytes(cfg *Config, ns string, n int64) {
-	if cfg == nil || cfg.MaxIngestBytesPerTenant <= 0 || n <= 0 {
-		return
-	}
-	cfg.tracker().add(ns, n)
+	// Token bucket deducts on admit; this is a no-op kept so call sites stay
+	// obvious. Capacity is per-minute, not process-lifetime.
+	_ = cfg
+	_ = ns
+	_ = n
 }

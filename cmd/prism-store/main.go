@@ -140,61 +140,61 @@ const (
 )
 
 type serverConfig struct {
-	listenAddr              string
-	adminListenAddr         string
-	flightAddr              string
-	dataDir                 string
-	coldDir                 string
-	coldAfter               time.Duration
-	allowedArtifacts        []string
-	maxBodyBytes            int64
-	maxSeriesPerTenant      int64
-	maxIngestBytesPerTenant int64
-	ingestToken             string
-	adminToken              string
-	authMode                string
-	routePrefix             string
-	hotWindow               time.Duration
-	segmentsPerTier         int
-	maxSegmentBytes         int64
-	retentionDays           int
-	maxLogFiles             int
-	logsRefreshInterval     time.Duration
-	logsRefreshMaxActs      int
-	deleteGrace             time.Duration
-	logCoalesceMaxAge       time.Duration
-	logCoalesceMaxBytes     int64
-	logsRecentLookback      time.Duration
-	rollupSteps             string
-	maxTier                 int
-	snapshotTick            time.Duration
-	flushTick               time.Duration
-	mergeTick               time.Duration
-	retentionTick           time.Duration
-	duckdbThreads           int
-	queryDuckdbThreads      int
-	duckdbMemoryLimit       string
-	queryHotOnly            bool
-	sqlAPIEnabled           bool
-	sqlAPIMaxRows           int
-	sqlAPITimeout           time.Duration
-	sqlAPIMaxBodyBytes      int64
-	promqlAPIEnabled        bool
-	lokiAPIEnabled          bool
-	runJobs                 bool
-	mode                    string
-	clientTenants           string
-	clusterClients          string
-	sqlAPIQueueEnabled      bool
-	sqlAPIMaxInFlight       int
-	sqlAPIMaxQueue          int
-	sqlAPIQueueTimeout      time.Duration
-	maxOpenTenants          int
-	hotSegmentFormat        string
-	mergeSegmentFormat      string
-	duckdbStorageVersion    string
-	rbac                    *rbacConfig
-	metrics                 metrics.Config
+	listenAddr                    string
+	adminListenAddr               string
+	flightAddr                    string
+	dataDir                       string
+	coldDir                       string
+	coldAfter                     time.Duration
+	allowedArtifacts              []string
+	maxBodyBytes                  int64
+	maxSeriesPerTenant            int64
+	maxIngestBytesPerTenantPerMin int64
+	ingestToken                   string
+	adminToken                    string
+	authMode                      string
+	routePrefix                   string
+	hotWindow                     time.Duration
+	segmentsPerTier               int
+	maxSegmentBytes               int64
+	retentionDays                 int
+	maxLogFiles                   int
+	logsRefreshInterval           time.Duration
+	logsRefreshMaxActs            int
+	deleteGrace                   time.Duration
+	logCoalesceMaxAge             time.Duration
+	logCoalesceMaxBytes           int64
+	logsRecentLookback            time.Duration
+	rollupSteps                   string
+	maxTier                       int
+	snapshotTick                  time.Duration
+	flushTick                     time.Duration
+	mergeTick                     time.Duration
+	retentionTick                 time.Duration
+	duckdbThreads                 int
+	queryDuckdbThreads            int
+	duckdbMemoryLimit             string
+	queryHotOnly                  bool
+	sqlAPIEnabled                 bool
+	sqlAPIMaxRows                 int
+	sqlAPITimeout                 time.Duration
+	sqlAPIMaxBodyBytes            int64
+	promqlAPIEnabled              bool
+	lokiAPIEnabled                bool
+	runJobs                       bool
+	mode                          string
+	clientTenants                 string
+	clusterClients                string
+	sqlAPIQueueEnabled            bool
+	sqlAPIMaxInFlight             int
+	sqlAPIMaxQueue                int
+	sqlAPIQueueTimeout            time.Duration
+	maxOpenTenants                int
+	hotSegmentFormat              string
+	mergeSegmentFormat            string
+	duckdbStorageVersion          string
+	rbac                          *rbacConfig
+	metrics                       metrics.Config
 	// metricsReg is the process-wide exporter. Both HTTP planes share one
 	// registry so a scrape reports the whole process, not one listener's slice
 	// of it.
@@ -210,62 +210,62 @@ type serverConfig struct {
 
 func loadConfig() serverConfig {
 	c := serverConfig{
-		listenAddr:              envOr("LISTEN_ADDR", defaultListenAddr),
-		adminListenAddr:         os.Getenv("ADMIN_LISTEN_ADDR"),
-		adminToken:              os.Getenv("ADMIN_TOKEN"),
-		flightAddr:              os.Getenv("FLIGHT_ADDR"),
-		dataDir:                 envOr("DATA_DIR", defaultDataDir),
-		coldDir:                 strings.TrimSpace(os.Getenv("COLD_DATA_DIR")),
-		coldAfter:               envDuration("COLD_AFTER", defaultColdAfter),
-		maxBodyBytes:            defaultMaxBodyBytes,
-		maxSeriesPerTenant:      envInt64("MAX_SERIES_PER_TENANT", 0),
-		maxIngestBytesPerTenant: envInt64("MAX_INGEST_BYTES_PER_TENANT", 0),
-		ingestToken:             os.Getenv("INGEST_TOKEN"),
-		authMode:                envOr("AUTH_MODE", defaultAuthMode),
-		routePrefix:             os.Getenv("ROUTE_PREFIX"),
-		hotWindow:               loadHotWindow(),
-		segmentsPerTier:         envInt("SEGMENTS_PER_TIER", defaultSegmentsPerTier),
-		maxSegmentBytes:         envInt64("MAX_SEGMENT_BYTES", defaultMaxSegmentBytes),
-		retentionDays:           envInt("RETENTION_DAYS", defaultRetentionDays),
-		maxLogFiles:             envInt("MAX_LOG_FILES", 0),
-		logsRefreshInterval:     time.Duration(envIntAllowZero("LOGS_REFRESH_INTERVAL", defaultLogsRefreshSec)) * time.Second,
-		logsRefreshMaxActs:      envInt("LOGS_REFRESH_MAX_ACTIONS", defaultLogsRefreshMaxActions),
-		deleteGrace:             time.Duration(envIntAllowZero("LOGS_DELETE_GRACE_SECONDS", defaultDeleteGraceSec)) * time.Second,
-		logCoalesceMaxAge:       time.Duration(envInt("LOG_COALESCE_MAX_AGE_SECONDS", 0)) * time.Second,
-		logCoalesceMaxBytes:     envInt64("LOG_COALESCE_MAX_BYTES", 0),
-		logsRecentLookback:      time.Duration(envInt("LOGS_RECENT_LOOKBACK_HOURS", 0)) * time.Hour,
-		rollupSteps:             envOr("ROLLUP_STEPS", defaultRollupSteps),
-		maxTier:                 envInt("MAX_TIER", defaultMaxTier),
-		snapshotTick:            time.Duration(envInt("HOT_SNAPSHOT_SECONDS", defaultHotSnapshotSec)) * time.Second,
-		flushTick:               time.Duration(envInt("FLUSH_TICK_SECONDS", defaultFlushTickSec)) * time.Second,
-		mergeTick:               time.Duration(envInt("MERGE_TICK_SECONDS", defaultMergeTickSec)) * time.Second,
-		retentionTick:           loadRetentionTick(),
-		duckdbThreads:           envIntZero("DUCKDB_THREADS"),
-		queryDuckdbThreads:      envIntZero("QUERY_DUCKDB_THREADS"),
-		duckdbMemoryLimit:       os.Getenv("DUCKDB_MEMORY_LIMIT"),
-		queryHotOnly:            envBool("QUERY_HOT_ONLY", false),
-		sqlAPIEnabled:           envBool("SQL_API_ENABLED", true),
-		sqlAPIMaxRows:           envInt("SQL_API_MAX_ROWS", 100000),
-		sqlAPITimeout:           time.Duration(envInt("SQL_API_TIMEOUT_SECONDS", 30)) * time.Second,
-		sqlAPIMaxBodyBytes:      envInt64("SQL_API_MAX_BODY_BYTES", 1<<20),
-		promqlAPIEnabled:        envBool("PROMQL_API_ENABLED", true),
-		lokiAPIEnabled:          envBool("LOKI_API_ENABLED", true),
-		runJobs:                 envBool("RUN_JOBS", true),
-		mode:                    envOr("MODE", "standalone"),
-		clientTenants:           os.Getenv("CLIENT_TENANTS"),
-		clusterClients:          os.Getenv("CLUSTER_CLIENTS"),
-		sqlAPIQueueEnabled:      envBool("SQL_API_QUEUE_ENABLED", defaultSQLAPIQueueEnabled),
-		sqlAPIMaxInFlight:       envInt("SQL_API_MAX_INFLIGHT", defaultSQLAPIMaxInFlight),
-		sqlAPIMaxQueue:          envInt("SQL_API_MAX_QUEUE", defaultSQLAPIMaxQueue),
-		sqlAPIQueueTimeout:      time.Duration(envInt("SQL_API_QUEUE_TIMEOUT_MS", defaultSQLAPIQueueTimeout)) * time.Millisecond,
-		maxOpenTenants:          envInt("MAX_OPEN_TENANTS", defaultMaxOpenTenants),
-		hotSegmentFormat:        strings.ToLower(envOr("HOT_SEGMENT_FORMAT", "parquet")),
-		mergeSegmentFormat:      strings.ToLower(envOr("MERGE_SEGMENT_FORMAT", "parquet")),
-		duckdbStorageVersion:    envOr("DUCKDB_STORAGE_VERSION", segformat.DefaultStorageVersion),
-		materializationsFile:    strings.TrimSpace(os.Getenv("MATERIALIZATIONS_FILE")),
-		compactFile:             strings.TrimSpace(os.Getenv("COMPACT_FILE")),
-		compactAgeCatchup:       envBool("COMPACT_AGE_CATCHUP", true),
-		compactCatchupBytes:     compactCatchupMaxBytesFromEnv(),
+		listenAddr:                    envOr("LISTEN_ADDR", defaultListenAddr),
+		adminListenAddr:               os.Getenv("ADMIN_LISTEN_ADDR"),
+		adminToken:                    os.Getenv("ADMIN_TOKEN"),
+		flightAddr:                    os.Getenv("FLIGHT_ADDR"),
+		dataDir:                       envOr("DATA_DIR", defaultDataDir),
+		coldDir:                       strings.TrimSpace(os.Getenv("COLD_DATA_DIR")),
+		coldAfter:                     envDuration("COLD_AFTER", defaultColdAfter),
+		maxBodyBytes:                  defaultMaxBodyBytes,
+		maxSeriesPerTenant:            envInt64("MAX_SERIES_PER_TENANT", 0),
+		maxIngestBytesPerTenantPerMin: envIngestBytesPerMin(),
+		ingestToken:                   os.Getenv("INGEST_TOKEN"),
+		authMode:                      envOr("AUTH_MODE", defaultAuthMode),
+		routePrefix:                   os.Getenv("ROUTE_PREFIX"),
+		hotWindow:                     loadHotWindow(),
+		segmentsPerTier:               envInt("SEGMENTS_PER_TIER", defaultSegmentsPerTier),
+		maxSegmentBytes:               envInt64("MAX_SEGMENT_BYTES", defaultMaxSegmentBytes),
+		retentionDays:                 envInt("RETENTION_DAYS", defaultRetentionDays),
+		maxLogFiles:                   envInt("MAX_LOG_FILES", 0),
+		logsRefreshInterval:           time.Duration(envIntAllowZero("LOGS_REFRESH_INTERVAL", defaultLogsRefreshSec)) * time.Second,
+		logsRefreshMaxActs:            envInt("LOGS_REFRESH_MAX_ACTIONS", defaultLogsRefreshMaxActions),
+		deleteGrace:                   time.Duration(envIntAllowZero("LOGS_DELETE_GRACE_SECONDS", defaultDeleteGraceSec)) * time.Second,
+		logCoalesceMaxAge:             time.Duration(envInt("LOG_COALESCE_MAX_AGE_SECONDS", 0)) * time.Second,
+		logCoalesceMaxBytes:           envInt64("LOG_COALESCE_MAX_BYTES", 0),
+		logsRecentLookback:            time.Duration(envInt("LOGS_RECENT_LOOKBACK_HOURS", 0)) * time.Hour,
+		rollupSteps:                   envOr("ROLLUP_STEPS", defaultRollupSteps),
+		maxTier:                       envInt("MAX_TIER", defaultMaxTier),
+		snapshotTick:                  time.Duration(envInt("HOT_SNAPSHOT_SECONDS", defaultHotSnapshotSec)) * time.Second,
+		flushTick:                     time.Duration(envInt("FLUSH_TICK_SECONDS", defaultFlushTickSec)) * time.Second,
+		mergeTick:                     time.Duration(envInt("MERGE_TICK_SECONDS", defaultMergeTickSec)) * time.Second,
+		retentionTick:                 loadRetentionTick(),
+		duckdbThreads:                 envIntZero("DUCKDB_THREADS"),
+		queryDuckdbThreads:            envIntZero("QUERY_DUCKDB_THREADS"),
+		duckdbMemoryLimit:             os.Getenv("DUCKDB_MEMORY_LIMIT"),
+		queryHotOnly:                  envBool("QUERY_HOT_ONLY", false),
+		sqlAPIEnabled:                 envBool("SQL_API_ENABLED", true),
+		sqlAPIMaxRows:                 envInt("SQL_API_MAX_ROWS", 100000),
+		sqlAPITimeout:                 time.Duration(envInt("SQL_API_TIMEOUT_SECONDS", 30)) * time.Second,
+		sqlAPIMaxBodyBytes:            envInt64("SQL_API_MAX_BODY_BYTES", 1<<20),
+		promqlAPIEnabled:              envBool("PROMQL_API_ENABLED", true),
+		lokiAPIEnabled:                envBool("LOKI_API_ENABLED", true),
+		runJobs:                       envBool("RUN_JOBS", true),
+		mode:                          envOr("MODE", "standalone"),
+		clientTenants:                 os.Getenv("CLIENT_TENANTS"),
+		clusterClients:                os.Getenv("CLUSTER_CLIENTS"),
+		sqlAPIQueueEnabled:            envBool("SQL_API_QUEUE_ENABLED", defaultSQLAPIQueueEnabled),
+		sqlAPIMaxInFlight:             envInt("SQL_API_MAX_INFLIGHT", defaultSQLAPIMaxInFlight),
+		sqlAPIMaxQueue:                envInt("SQL_API_MAX_QUEUE", defaultSQLAPIMaxQueue),
+		sqlAPIQueueTimeout:            time.Duration(envInt("SQL_API_QUEUE_TIMEOUT_MS", defaultSQLAPIQueueTimeout)) * time.Millisecond,
+		maxOpenTenants:                envInt("MAX_OPEN_TENANTS", defaultMaxOpenTenants),
+		hotSegmentFormat:              strings.ToLower(envOr("HOT_SEGMENT_FORMAT", "parquet")),
+		mergeSegmentFormat:            strings.ToLower(envOr("MERGE_SEGMENT_FORMAT", "parquet")),
+		duckdbStorageVersion:          envOr("DUCKDB_STORAGE_VERSION", segformat.DefaultStorageVersion),
+		materializationsFile:          strings.TrimSpace(os.Getenv("MATERIALIZATIONS_FILE")),
+		compactFile:                   strings.TrimSpace(os.Getenv("COMPACT_FILE")),
+		compactAgeCatchup:             envBool("COMPACT_AGE_CATCHUP", true),
+		compactCatchupBytes:           compactCatchupMaxBytesFromEnv(),
 		metrics: metrics.Config{
 			Enabled:                envBool("METRICS_ENABLED", true),
 			Path:                   envOr("METRICS_PATH", metrics.DefaultPath),
@@ -407,6 +407,13 @@ func envInt64(key string, def int64) int64 {
 	return def
 }
 
+func envIngestBytesPerMin() int64 {
+	if n := envInt64("MAX_INGEST_BYTES_PER_TENANT_PER_MIN", 0); n > 0 {
+		return n
+	}
+	return envInt64("MAX_INGEST_BYTES_PER_TENANT", 0)
+}
+
 func envDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
@@ -439,14 +446,14 @@ func compactCatchupMaxBytesFromEnv() int64 {
 
 func (c *serverConfig) ingestConfig(mode storeingest.AuthMode) storeingest.Config {
 	return storeingest.Config{
-		AllowedArtifacts:        c.allowedArtifacts,
-		MaxBodyBytes:            c.maxBodyBytes,
-		MaxSeriesPerTenant:      c.maxSeriesPerTenant,
-		MaxIngestBytesPerTenant: c.maxIngestBytesPerTenant,
-		IngestToken:             c.ingestToken,
-		AuthMode:                mode,
-		RoutePrefix:             c.routePrefix,
-		Drop:                    c.metricsReg,
+		AllowedArtifacts:              c.allowedArtifacts,
+		MaxBodyBytes:                  c.maxBodyBytes,
+		MaxSeriesPerTenant:            c.maxSeriesPerTenant,
+		MaxIngestBytesPerTenantPerMin: c.maxIngestBytesPerTenantPerMin,
+		IngestToken:                   c.ingestToken,
+		AuthMode:                      mode,
+		RoutePrefix:                   c.routePrefix,
+		Drop:                          c.metricsReg,
 	}
 }
 

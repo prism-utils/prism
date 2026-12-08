@@ -79,9 +79,13 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 				return
 			}
 			//nolint:contextcheck // series peek uses engine's own DB context
-			if !admitQuota(cfg, eng, logger, ns, quotaPayload, isDuckDB) {
+			ok, land := admitQuota(cfg, eng, logger, ns, quotaPayload, isDuckDB)
+			if !ok {
 				http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
 				return
+			}
+			if land != nil {
+				quotaPayload = land
 			}
 			stream = bytes.NewReader(quotaPayload)
 		}
@@ -153,27 +157,10 @@ func classifyMetricsBody(contentType string, body io.Reader) (isDuckDB bool, str
 // response (204 on success or empty no-op; 413 when the body is too large).
 func landLogWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact string) {
 	body := http.MaxBytesReader(w, r.Body, cfg.MaxBodyBytes)
-	var quotaPayload []byte
-	if cfg.quotaEnabled() {
-		var readErr error
-		quotaPayload, readErr = io.ReadAll(body)
-		if readErr != nil {
-			writeIngestError(w, logger, ns, artifact, "log ingest failed", readErr)
-			return
-		}
-		if !admitQuota(cfg, eng, logger, ns, quotaPayload, true) {
-			http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
-			return
-		}
-		body = io.NopCloser(bytes.NewReader(quotaPayload))
-	}
 	n, err := eng.LandLogWindow(ns, artifact, body)
 	if err != nil {
 		writeIngestError(w, logger, ns, artifact, "log ingest failed", err)
 		return
-	}
-	if len(quotaPayload) > 0 {
-		commitQuotaBytes(cfg, ns, int64(len(quotaPayload)))
 	}
 	if n == 0 {
 		w.WriteHeader(http.StatusNoContent)
@@ -187,27 +174,10 @@ func landLogWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *eng
 // ingest response (204 on success or empty no-op; 413 when the body is too large).
 func landAlertWindow(w http.ResponseWriter, r *http.Request, cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, artifact string) {
 	body := http.MaxBytesReader(w, r.Body, cfg.MaxBodyBytes)
-	var quotaPayload []byte
-	if cfg.quotaEnabled() {
-		var readErr error
-		quotaPayload, readErr = io.ReadAll(body)
-		if readErr != nil {
-			writeIngestError(w, logger, ns, artifact, "alert ingest failed", readErr)
-			return
-		}
-		if !admitQuota(cfg, eng, logger, ns, quotaPayload, true) {
-			http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
-			return
-		}
-		body = io.NopCloser(bytes.NewReader(quotaPayload))
-	}
 	n, err := eng.LandAlertWindow(ns, artifact, body)
 	if err != nil {
 		writeIngestError(w, logger, ns, artifact, "alert ingest failed", err)
 		return
-	}
-	if len(quotaPayload) > 0 {
-		commitQuotaBytes(cfg, ns, int64(len(quotaPayload)))
 	}
 	if n == 0 {
 		w.WriteHeader(http.StatusNoContent)

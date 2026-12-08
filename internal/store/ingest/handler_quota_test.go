@@ -27,7 +27,9 @@ func quotaServer(t *testing.T, cfg *ingest.Config) (*httptest.Server, *engine.En
 	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour}, time.Now)
 	t.Cleanup(func() { _ = eng.Close() })
 	drop := &dropRec{}
-	cfg.AllowedArtifacts = []string{"metrics-raw"}
+	if len(cfg.AllowedArtifacts) == 0 {
+		cfg.AllowedArtifacts = []string{"metrics-raw"}
+	}
 	cfg.MaxBodyBytes = 1 << 20
 	cfg.AuthMode = ingest.AuthNone
 	cfg.Drop = drop
@@ -77,6 +79,37 @@ func TestIngestSeriesLimitDropsSecondDistinctSeries(t *testing.T) {
 	}
 }
 
+func TestIngestSeriesLimitDropsOnlyNewSeriesInMixedWindow(t *testing.T) {
+	srv, eng, drop := quotaServer(t, &ingest.Config{MaxSeriesPerTenant: 1})
+	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}})
+	defer closeResp(t, resp)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("first: want 204, got %d", resp.StatusCode)
+	}
+
+	resp2 := postWindow(t, srv, []testparquet.Row{
+		{Name: "up", Labels: `{"job":"a"}`, Value: 2, TimestampMs: 2},
+		{Name: "up", Labels: `{"job":"b"}`, Value: 1, TimestampMs: 3},
+	})
+	defer closeResp(t, resp2)
+	if resp2.StatusCode != http.StatusNoContent {
+		t.Fatalf("mixed window: want 204 (known series kept), got %d", resp2.StatusCode)
+	}
+	n, err := eng.HotSeriesCount(testTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("hot series = %d, want 1 (new series dropped)", n)
+	}
+	if c, _ := eng.HotRowCount(testTenant); c != 2 {
+		t.Fatalf("hot rows = %d, want 2 (known series landed)", c)
+	}
+	if len(drop.reasons) != 1 || drop.reasons[0] != ingest.DropReasonSeries {
+		t.Fatalf("drop reasons = %v, want [series]", drop.reasons)
+	}
+}
+
 func TestIngestSeriesLimitAllowsSameSeriesAgain(t *testing.T) {
 	srv, eng, drop := quotaServer(t, &ingest.Config{MaxSeriesPerTenant: 1})
 	row := []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}}
@@ -98,7 +131,40 @@ func TestIngestSeriesLimitAllowsSameSeriesAgain(t *testing.T) {
 	}
 }
 
-func TestIngestBytesLimitDropsAfterBudget(t *testing.T) {
+func TestLogsAcceptedWhenOverSeriesLimit(t *testing.T) {
+	srv, _, drop := quotaServer(t, &ingest.Config{
+		MaxSeriesPerTenant: 1,
+		AllowedArtifacts:   []string{"metrics-raw", "logs-raw"},
+	})
+	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}})
+	defer closeResp(t, resp)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("metrics: want 204, got %d", resp.StatusCode)
+	}
+	resp2 := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"b"}`, Value: 1, TimestampMs: 2}})
+	defer closeResp(t, resp2)
+	if resp2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("metrics overflow: want 429, got %d", resp2.StatusCode)
+	}
+
+	logPath := t.TempDir() + "/logs.parquet"
+	testparquet.WriteLogsRawFile(t, logPath, []testparquet.LogRow{{Message: "hello", Format: "plain"}})
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := newIngestReq(t, ingestURL(srv.URL, "", testTenant, "logs-raw"), bytes.NewReader(raw))
+	resp3 := doIngestReq(t, req)
+	defer closeResp(t, resp3)
+	if resp3.StatusCode != http.StatusNoContent {
+		t.Fatalf("logs while over series cap: want 204, got %d", resp3.StatusCode)
+	}
+	if len(drop.reasons) != 1 {
+		t.Fatalf("log ingest must not add drops, got %v", drop.reasons)
+	}
+}
+
+func TestIngestBytesRateDropsThenRefills(t *testing.T) {
 	path := testparquet.WriteWindow(t, t.TempDir(), "w.parquet", []testparquet.Row{
 		{Name: "up", Labels: "{}", Value: 1, TimestampMs: 0},
 	})
@@ -106,7 +172,12 @@ func TestIngestBytesLimitDropsAfterBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, eng, drop := quotaServer(t, &ingest.Config{MaxIngestBytesPerTenant: int64(len(raw))})
+	clock := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	cfg := &ingest.Config{
+		MaxIngestBytesPerTenantPerMin: int64(len(raw)),
+		Now:                           func() time.Time { return clock },
+	}
+	srv, eng, drop := quotaServer(t, cfg)
 
 	req := newIngestReq(t, ingestURL(srv.URL, "", testTenant, "metrics-raw"), bytes.NewReader(raw))
 	resp := doIngestReq(t, req)
@@ -121,8 +192,16 @@ func TestIngestBytesLimitDropsAfterBudget(t *testing.T) {
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("over bytes: want 429, got %d", resp2.StatusCode)
 	}
-	if c, _ := eng.HotRowCount(testTenant); c != 1 {
-		t.Fatalf("hot rows = %d, want 1", c)
+
+	clock = clock.Add(61 * time.Second)
+	req3 := newIngestReq(t, ingestURL(srv.URL, "", testTenant, "metrics-raw"), bytes.NewReader(raw))
+	resp3 := doIngestReq(t, req3)
+	defer closeResp(t, resp3)
+	if resp3.StatusCode != http.StatusNoContent {
+		t.Fatalf("after refill: want 204, got %d", resp3.StatusCode)
+	}
+	if c, _ := eng.HotRowCount(testTenant); c != 2 {
+		t.Fatalf("hot rows = %d, want 2", c)
 	}
 	if len(drop.reasons) != 1 || drop.reasons[0] != ingest.DropReasonBytes {
 		t.Fatalf("drop reasons = %v, want [bytes]", drop.reasons)
