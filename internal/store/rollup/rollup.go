@@ -75,7 +75,7 @@ type BuilderConfig struct {
 
 // NewBuilder creates a rollup builder.
 func NewBuilder(dataDir, tenant string, steps []Step, cfg BuilderConfig) (*Builder, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), duckdbmem.AcquireWait)
 	defer cancel()
 	release, err := duckdbmem.Acquire(ctx)
 	if err != nil {

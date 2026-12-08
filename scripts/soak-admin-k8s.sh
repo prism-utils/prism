@@ -38,7 +38,7 @@ fi
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 kubectl get ns "$NS" >/dev/null 2>&1 || kubectl create ns "$NS"
 
-rm -rf "$ROOT"
+sudo rm -rf "$ROOT"
 mkdir -p "$ROOT/data" "$ROOT/cold"
 cp -a "$SRC/$TENANT" "$ROOT/data/$TENANT"
 sudo chown -R 472:472 "$ROOT/data" "$ROOT/cold"
@@ -244,9 +244,12 @@ while [[ $elapsed -lt $DURATION_SEC ]]; do
           --data "$SQL_BODY" --max-time 60 "$SQL_URL" || echo 000)
         echo "$code" >"${ROOT}/sql-code-${n}.txt"
       }
+      sample "$elapsed"
       record_sql 1 &
+      sql_pid1=$!
       record_sql 2 &
-      wait || true
+      sql_pid2=$!
+      wait "$sql_pid1" "$sql_pid2" || true
       for n in 1 2; do
         code=$(cat "${ROOT}/sql-code-${n}.txt" 2>/dev/null || echo 000)
         echo "sql http=$code at ${elapsed}s n=$n" >>"$ROOT/sql-stress.log"

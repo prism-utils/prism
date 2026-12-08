@@ -11,8 +11,6 @@ import (
 	"github.com/prism-utils/prism/internal/store/duckdbmem"
 )
 
-const extraDuckDBWait = 15 * time.Second
-
 func (e *Engine) extraMemoryLimit() string {
 	if e.cfg.EphemeralMemoryLimit != "" {
 		return e.cfg.EphemeralMemoryLimit
@@ -358,7 +356,7 @@ func countDistinctParquet(memoryLimit string, threads int, path string) (int64, 
 }
 
 func acquireExtraDuckDB() (func(), error) {
-	ctx, cancel := context.WithTimeout(context.Background(), extraDuckDBWait)
+	ctx, cancel := context.WithTimeout(context.Background(), duckdbmem.AcquireWait)
 	defer cancel()
 	return duckdbmem.Acquire(ctx)
 }

@@ -62,7 +62,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) { //nolint:gocritic // C
 	if cfg.DuckDBStorageVersion == "" {
 		cfg.DuckDBStorageVersion = segformat.DefaultStorageVersion
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), duckdbmem.AcquireWait)
 	defer cancel()
 	release, err := duckdbmem.Acquire(ctx)
 	if err != nil {

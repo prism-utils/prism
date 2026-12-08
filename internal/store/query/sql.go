@@ -209,7 +209,7 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 		// snapshot interval). A tenant with no segment files still answers via
 		// an empty, correctly-typed `metrics` view, so freshly-provisioned /
 		// hot-only-empty tenants return zero rows rather than a misleading 400.
-		if cfg.RunJobs {
+		if cfg.RunJobs && !eng.SnapshotInFlight(ns) {
 			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
 			if err := eng.ExportHotSnapshot(ns); err != nil {
 				logger.Error("sql hot snapshot", "ns", ns, "err", err)
@@ -511,7 +511,9 @@ func queryJSON(ctx context.Context, conn *sql.Conn, userSQL string, rowCap int) 
 }
 
 func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
-	release, err := duckdbmem.Acquire(ctx)
+	wait, cancel := context.WithTimeout(ctx, duckdbmem.AcquireWait)
+	defer cancel()
+	release, err := duckdbmem.Acquire(wait)
 	if err != nil {
 		return nil, nil, err
 	}

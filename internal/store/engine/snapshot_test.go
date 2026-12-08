@@ -245,6 +245,9 @@ func TestHotSnapshotDoesNotBlockFlushDue(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("export did not reach barrier")
 	}
+	if !e.SnapshotInFlight(testTenant) {
+		t.Fatal("SnapshotInFlight false while COPY is parked")
+	}
 
 	flushDone := make(chan error, 1)
 	go func() { flushDone <- e.FlushDue() }()
@@ -274,6 +277,9 @@ func TestHotSnapshotDoesNotBlockFlushDue(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("export did not finish after barrier release")
+	}
+	if e.SnapshotInFlight(testTenant) {
+		t.Fatal("SnapshotInFlight true after export returned")
 	}
 }
 

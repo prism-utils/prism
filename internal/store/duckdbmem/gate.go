@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
+
+// AcquireWait is how long an extra DuckDB caller parks before ErrBusy.
+const AcquireWait = 15 * time.Second
 
 // ErrBusy is returned when the extra DuckDB slot is held past the wait.
 var ErrBusy = errors.New("ephemeral duckdb busy")
