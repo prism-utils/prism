@@ -55,13 +55,16 @@ const (
 
 // Config holds per-tenant DuckDB engine settings.
 type Config struct {
-	DataDir              string
-	ColdDir              string
-	HotWindow            time.Duration
-	MaxOpenTenants       int
-	RowGroupSize         int
-	Threads              int
-	MemoryLimit          string
+	DataDir        string
+	ColdDir        string
+	HotWindow      time.Duration
+	MaxOpenTenants int
+	RowGroupSize   int
+	Threads        int
+	MemoryLimit    string
+	// EphemeralMemoryLimit caps extra DuckDB instances (COUNT DISTINCT parquet,
+	// window filter). Empty derives one third of MemoryLimit, or 128MB.
+	EphemeralMemoryLimit string
 	LogCoalesceMaxAge    time.Duration
 	LogCoalesceMaxBytes  int64
 	HotSegmentFormat     segformat.Format // parquet (default) or duckdb
@@ -634,34 +637,35 @@ func segmentNameFormat(now time.Time, format segformat.Format) string {
 	return fmt.Sprintf("%d-%s%s", now.UnixNano(), hex.EncodeToString(buf[:]), format.DotExt())
 }
 
+func duckdbSettingsInit(threads int, memLimit string) func(driver.ExecerContext) error {
+	if threads <= 0 && memLimit == "" {
+		return nil
+	}
+	return func(exec driver.ExecerContext) error {
+		ctx := context.Background()
+		if threads > 0 {
+			q := fmt.Sprintf("SET threads=%d", threads)
+			if _, err := exec.ExecContext(ctx, q, nil); err != nil {
+				return fmt.Errorf("engine: set threads: %w", err)
+			}
+		}
+		if memLimit != "" {
+			q := fmt.Sprintf("SET memory_limit='%s'", strings.ReplaceAll(memLimit, "'", "''"))
+			if _, err := exec.ExecContext(ctx, q, nil); err != nil {
+				return fmt.Errorf("engine: set memory_limit: %w", err)
+			}
+		}
+		return nil
+	}
+}
+
 func openTenant(dataDir, tenant string, cfg Config) (*tenantEntry, error) { //nolint:gocritic // Config options bag.
 	dir := filepath.Join(dataDir, tenant)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, "engine.duckdb")
-	var initFn func(driver.ExecerContext) error
-	if cfg.Threads > 0 || cfg.MemoryLimit != "" {
-		threads := cfg.Threads
-		memLimit := cfg.MemoryLimit
-		initFn = func(exec driver.ExecerContext) error {
-			ctx := context.Background()
-			if threads > 0 {
-				q := fmt.Sprintf("SET threads=%d", threads)
-				if _, err := exec.ExecContext(ctx, q, nil); err != nil {
-					return fmt.Errorf("engine: set threads: %w", err)
-				}
-			}
-			if memLimit != "" {
-				q := fmt.Sprintf("SET memory_limit='%s'", strings.ReplaceAll(memLimit, "'", "''"))
-				if _, err := exec.ExecContext(ctx, q, nil); err != nil {
-					return fmt.Errorf("engine: set memory_limit: %w", err)
-				}
-			}
-			return nil
-		}
-	}
-	connector, err := duckdb.NewConnector(path, initFn)
+	connector, err := duckdb.NewConnector(path, duckdbSettingsInit(cfg.Threads, cfg.MemoryLimit))
 	if err != nil {
 		return nil, fmt.Errorf("engine: open duckdb: %w", err)
 	}

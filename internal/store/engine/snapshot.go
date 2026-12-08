@@ -59,6 +59,11 @@ func (e *Engine) snapshotInFlight(tenant string) bool {
 	return ok && v.(*atomic.Int32).Load() > 0
 }
 
+// SnapshotInFlight reports a hot snapshot COPY in progress for tenant.
+func (e *Engine) SnapshotInFlight(tenant string) bool {
+	return e.snapshotInFlight(tenant)
+}
+
 // ExportHotSnapshots writes hot/current.parquet for every tenant with data on disk.
 // Per-tenant failures are logged and skipped so one bad tenant cannot block others.
 func (e *Engine) ExportHotSnapshots() error {

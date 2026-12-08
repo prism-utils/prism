@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # 768Mi pod soak of prism-store against a *copy* of the admin hot store.
 # hostPath is /tmp/soak-runs/<label>/data — never /var/lib/homelab/prism-store.
+#
+# STRESS=1: HOT_SNAPSHOT_SECONDS=5 and POST /sql COUNT DISTINCT each ingest
+# so snapshot + distinct overlap under load (the 1.0.31 OOM shape).
+# DUCKDB_MEMORY_LIMIT is the *total* DuckDB budget (store splits engine 2/3 +
+# extra 1/3). Two concurrent /sql hits the extra-instance semaphore (200 vs 429).
 set -euo pipefail
 
 LABEL="${LABEL:?}"
@@ -12,9 +17,14 @@ PORT="${PORT:-18080}"
 DURATION_SEC="${DURATION_SEC:-1800}"
 INGEST_EVERY_SEC="${INGEST_EVERY_SEC:-10}"
 LIMITS="${LIMITS:-1}"
+STRESS="${STRESS:-0}"
 WINDOW="${WINDOW:-/tmp/soak-ingest/window.parquet}"
 TENANT="${TENANT:-user-fknjdouh-apps}"
 PF_LOG="${ROOT}/port-forward.log"
+SNAP_SEC=15
+if [[ "$STRESS" == "1" ]]; then
+  SNAP_SEC=5
+fi
 
 if [[ ! -d "$SRC/$TENANT" ]]; then
   echo "missing copy $SRC/$TENANT" >&2
@@ -28,7 +38,7 @@ fi
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 kubectl get ns "$NS" >/dev/null 2>&1 || kubectl create ns "$NS"
 
-rm -rf "$ROOT"
+sudo rm -rf "$ROOT"
 mkdir -p "$ROOT/data" "$ROOT/cold"
 cp -a "$SRC/$TENANT" "$ROOT/data/$TENANT"
 sudo chown -R 472:472 "$ROOT/data" "$ROOT/cold"
@@ -80,12 +90,16 @@ spec:
         - name: HOT_WINDOW_MINUTES
           value: "1440"
         - name: HOT_SNAPSHOT_SECONDS
-          value: "15"
+          value: "${SNAP_SEC}"
         - name: HOT_SEGMENT_FORMAT
           value: duckdb
         - name: DUCKDB_MEMORY_LIMIT
           value: 307MB
         - name: DUCKDB_THREADS
+          value: "1"
+        - name: SQL_API_QUEUE_ENABLED
+          value: "false"
+        - name: SQL_API_MAX_INFLIGHT
           value: "1"
         - name: GOMEMLIMIT
           value: 268MiB
@@ -191,6 +205,9 @@ INGEST_URL="http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/ingest/metrics-raw"
 POSTS=0
 OK=0
 FAIL=0
+SQL_OK=0
+SQL_REJECT=0
+SQL_OTHER=0
 next_ingest=$START
 elapsed=0
 while [[ $elapsed -lt $DURATION_SEC ]]; do
@@ -217,6 +234,32 @@ while [[ $elapsed -lt $DURATION_SEC ]]; do
       echo "ingest http=$code at ${elapsed}s $(head -c 200 /tmp/soak-ingest-body-${LABEL}.txt)" >>"$ROOT/ingest-errors.log"
     fi
     next_ingest=$((now + INGEST_EVERY_SEC))
+    if [[ "$STRESS" == "1" ]]; then
+      SQL_URL="http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/sql"
+      SQL_BODY='{"sql":"SELECT COUNT(*) FROM (SELECT DISTINCT \"__name__\", labels FROM metrics)"}'
+      record_sql() {
+        local n="$1" code
+        code=$(curl -sS -o "${ROOT}/sql-body-${n}.txt" -w '%{http_code}' \
+          -H 'Content-Type: application/json' \
+          --data "$SQL_BODY" --max-time 60 "$SQL_URL" || echo 000)
+        echo "$code" >"${ROOT}/sql-code-${n}.txt"
+      }
+      sample "$elapsed"
+      record_sql 1 &
+      sql_pid1=$!
+      record_sql 2 &
+      sql_pid2=$!
+      wait "$sql_pid1" "$sql_pid2" || true
+      for n in 1 2; do
+        code=$(cat "${ROOT}/sql-code-${n}.txt" 2>/dev/null || echo 000)
+        echo "sql http=$code at ${elapsed}s n=$n" >>"$ROOT/sql-stress.log"
+        case "$code" in
+          200) SQL_OK=$((SQL_OK + 1)) ;;
+          429|503) SQL_REJECT=$((SQL_REJECT + 1)) ;;
+          *) SQL_OTHER=$((SQL_OTHER + 1)) ;;
+        esac
+      done
+    fi
   fi
   sample "$elapsed"
   sleep 5
@@ -224,7 +267,7 @@ done
 sample "$(($(date +%s) - START))" || true
 
 {
-  echo "label=$LABEL image=$IMAGE posts=$POSTS ok=$OK fail=$FAIL duration=$(($(date +%s) - START))"
+  echo "label=$LABEL image=$IMAGE posts=$POSTS ok=$OK fail=$FAIL sql_ok=$SQL_OK sql_reject=$SQL_REJECT sql_other=$SQL_OTHER duration=$(($(date +%s) - START))"
   kubectl -n "$NS" get pod "$POD" -o jsonpath='phase={.status.phase}{"\n"}' || true
   echo "--- COUNT DISTINCT refresh ---"
   grep -c "hot series count refresh" "$LOG" || echo 0

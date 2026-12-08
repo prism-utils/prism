@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/storage"
 
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
@@ -141,7 +142,7 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 
 	// A writer flushes fresh hot rows so its own reads are current; a read-only
 	// replica serves the writer's snapshot as-is and never writes here.
-	if h.cfg.RunJobs && h.eng != nil {
+	if h.cfg.RunJobs && h.eng != nil && !h.eng.SnapshotInFlight(ns) {
 		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to the sandbox query below.
 		if err := h.eng.ExportHotSnapshot(ns); err != nil {
 			h.logger.Error("promql hot snapshot", "ns", ns, "err", err)
@@ -475,6 +476,8 @@ func parseExprError(err error) *apiError {
 
 func execError(err error) *apiError {
 	switch {
+	case errors.Is(err, duckdbmem.ErrBusy):
+		return &apiError{status: http.StatusTooManyRequests, typ: errTypeInternal, msg: "too many concurrent queries"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &apiError{status: http.StatusServiceUnavailable, typ: errTypeTimeout, msg: "query timed out"}
 	case httperr.IsCanceled(err):

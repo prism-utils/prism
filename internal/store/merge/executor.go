@@ -9,6 +9,7 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/layout"
 	"github.com/prism-utils/prism/internal/store/metrics"
 	"github.com/prism-utils/prism/internal/store/metricsmeta"
@@ -42,9 +43,10 @@ type ExecutorConfig struct {
 // An in-process DuckDB is kept for .duckdb export and for COPY fallback when
 // concat or k-way cannot finish.
 type Executor struct {
-	cfg       ExecutorConfig
-	db        *sql.DB
-	connector *duckdb.Connector
+	cfg          ExecutorConfig
+	db           *sql.DB
+	connector    *duckdb.Connector
+	extraRelease func()
 	// CopyCount is how many DuckDB COPY rewrites this executor ran.
 	CopyCount int
 }
@@ -60,12 +62,19 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) { //nolint:gocritic // C
 	if cfg.DuckDBStorageVersion == "" {
 		cfg.DuckDBStorageVersion = segformat.DefaultStorageVersion
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), duckdbmem.AcquireWait)
+	defer cancel()
+	release, err := duckdbmem.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("merge: %w", err)
+	}
 	connector, err := newInMemoryConnector(DuckDBCaps{Threads: cfg.Threads, MemoryLimit: cfg.MemoryLimit})
 	if err != nil {
+		release()
 		return nil, err
 	}
 	metrics.DuckDBOpen(metrics.RoleMerge)
-	return &Executor{cfg: cfg, db: sql.OpenDB(connector), connector: connector}, nil
+	return &Executor{cfg: cfg, db: sql.OpenDB(connector), connector: connector, extraRelease: release}, nil
 }
 
 // Close releases the DuckDB connection.
@@ -81,6 +90,10 @@ func (x *Executor) Close() error {
 		}
 		x.connector = nil
 		metrics.DuckDBClose(metrics.RoleMerge)
+	}
+	if x.extraRelease != nil {
+		x.extraRelease()
+		x.extraRelease = nil
 	}
 	return err
 }

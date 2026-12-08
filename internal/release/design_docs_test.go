@@ -7,10 +7,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDesignMarksPprofAsNotImplemented(t *testing.T) {
+func TestDesignDocumentsGatedInternalPprof(t *testing.T) {
 	t.Parallel()
 	text := string(readRepo(t, "docs", "DESIGN.md"))
 	require.Contains(t, strings.ToLower(text), "pprof")
+	require.Contains(t, text, "/debug/pprof")
+	require.Contains(t, strings.ToLower(text), "prism_pprof_enabled")
 
 	lower := strings.ToLower(text)
 	idx := 0
@@ -20,17 +22,19 @@ func TestDesignMarksPprofAsNotImplemented(t *testing.T) {
 			break
 		}
 		at := idx + i
-		start := at - 120
+		start := at - 160
 		if start < 0 {
 			start = 0
 		}
-		end := at + 120
+		end := at + 160
 		if end > len(lower) {
 			end = len(lower)
 		}
 		window := lower[start:end]
-		require.Containsf(t, window, "not implemented", "pprof mention at byte %d is not marked not implemented: %q", at, window)
+		gated := strings.Contains(window, "off by default") ||
+			strings.Contains(window, "internal listener") ||
+			(strings.Contains(window, "never") && strings.Contains(window, "public"))
+		require.Truef(t, gated, "pprof mention at byte %d is not marked gated/internal: %q", at, window)
 		idx = at + 5
 	}
-	require.NotContains(t, text, "/debug/pprof")
 }

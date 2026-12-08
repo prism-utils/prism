@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
 	"github.com/prism-utils/prism/internal/store/logmeta"
@@ -773,6 +774,8 @@ func parseLokiLimit(raw string, maxEntries int) (int, *lokiError) {
 // the store's logs. A gone client is 499; a deadline is 503 unavailable.
 func (h *lokiHandler) execError(op string, err error) *lokiError {
 	switch {
+	case errors.Is(err, duckdbmem.ErrBusy):
+		return &lokiError{status: http.StatusTooManyRequests, msg: "too many concurrent queries"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &lokiError{status: http.StatusServiceUnavailable, msg: "query timed out"}
 	case httperr.IsCanceled(err):

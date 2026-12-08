@@ -31,6 +31,9 @@
 // file series with METRICS_PER_TENANT=true (default false). Extra memory-debug series (cgroup,
 // DuckDB open counts by role, per-job RSS/heap snapshots) are off by default;
 // set MEMORY_OBSERVE=true while metrics are enabled to register them.
+// pprof: off by default. PRISM_PPROF_ENABLED=true or -pprof serves
+// /debug/pprof only on PRISM_PPROF_ADDR (default 127.0.0.1:6060), never on
+// the public ingest/query mux.
 // Background jobs: set RUN_JOBS=false to skip all lifecycle maintenance
 // (snapshot, flush, merge, rollups, retention). Default true. Ingest and query
 // still run; hot data will not flush or compact and retention will not delete.
@@ -79,12 +82,14 @@ import (
 	"github.com/prism-utils/prism/internal/config"
 	"github.com/prism-utils/prism/internal/store/admin"
 	"github.com/prism-utils/prism/internal/store/cluster"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
 	"github.com/prism-utils/prism/internal/store/lifecycle"
 	"github.com/prism-utils/prism/internal/store/materialize"
 	"github.com/prism-utils/prism/internal/store/merge"
 	"github.com/prism-utils/prism/internal/store/metrics"
+	"github.com/prism-utils/prism/internal/store/pprofhttp"
 	"github.com/prism-utils/prism/internal/store/query"
 	"github.com/prism-utils/prism/internal/store/queue"
 	"github.com/prism-utils/prism/internal/store/segformat"
@@ -142,6 +147,8 @@ const (
 type serverConfig struct {
 	listenAddr                    string
 	adminListenAddr               string
+	pprofEnabled                  bool
+	pprofAddr                     string
 	flightAddr                    string
 	dataDir                       string
 	coldDir                       string
@@ -174,6 +181,7 @@ type serverConfig struct {
 	duckdbThreads                 int
 	queryDuckdbThreads            int
 	duckdbMemoryLimit             string
+	ephemeralDuckdbMemory         string
 	queryHotOnly                  bool
 	sqlAPIEnabled                 bool
 	sqlAPIMaxRows                 int
@@ -212,6 +220,8 @@ func loadConfig() serverConfig {
 	c := serverConfig{
 		listenAddr:                    envOr("LISTEN_ADDR", defaultListenAddr),
 		adminListenAddr:               os.Getenv("ADMIN_LISTEN_ADDR"),
+		pprofEnabled:                  envBool("PRISM_PPROF_ENABLED", false),
+		pprofAddr:                     envOr("PRISM_PPROF_ADDR", pprofhttp.DefaultAddr),
 		adminToken:                    os.Getenv("ADMIN_TOKEN"),
 		flightAddr:                    os.Getenv("FLIGHT_ADDR"),
 		dataDir:                       envOr("DATA_DIR", defaultDataDir),
@@ -243,6 +253,7 @@ func loadConfig() serverConfig {
 		duckdbThreads:                 envIntZero("DUCKDB_THREADS"),
 		queryDuckdbThreads:            envIntZero("QUERY_DUCKDB_THREADS"),
 		duckdbMemoryLimit:             os.Getenv("DUCKDB_MEMORY_LIMIT"),
+		ephemeralDuckdbMemory:         os.Getenv("PRISM_EPHEMERAL_DUCKDB_MEMORY"),
 		queryHotOnly:                  envBool("QUERY_HOT_ONLY", false),
 		sqlAPIEnabled:                 envBool("SQL_API_ENABLED", true),
 		sqlAPIMaxRows:                 envInt("SQL_API_MAX_ROWS", 100000),
@@ -423,6 +434,42 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return def
 }
 
+func startPprof(ctx context.Context, cfg *serverConfig, logger *slog.Logger, errCh chan<- error) (*http.Server, error) {
+	ln, srv, err := pprofhttp.Open(ctx, cfg.pprofEnabled, cfg.pprofAddr)
+	if err != nil {
+		return nil, fmt.Errorf("pprof listen: %w", err)
+	}
+	if srv == nil {
+		return nil, nil
+	}
+	go func() {
+		logger.Info("prism-store pprof listening", "addr", ln.Addr().String())
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("pprof listen: %w", err)
+		}
+	}()
+	return srv, nil
+}
+
+func applyPprofCLI(cfg *serverConfig, args []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-pprof" || a == "--pprof":
+			cfg.pprofEnabled = true
+		case strings.HasPrefix(a, "-pprof-addr="):
+			cfg.pprofAddr = strings.TrimPrefix(a, "-pprof-addr=")
+		case strings.HasPrefix(a, "--pprof-addr="):
+			cfg.pprofAddr = strings.TrimPrefix(a, "--pprof-addr=")
+		case a == "-pprof-addr" || a == "--pprof-addr":
+			if i+1 < len(args) {
+				i++
+				cfg.pprofAddr = args[i]
+			}
+		}
+	}
+}
+
 func envBool(key string, def bool) bool {
 	if v := os.Getenv(key); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
@@ -573,7 +620,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 				RoutePrefix:          cfg.routePrefix,
 				MaxRows:              cfg.sqlAPIMaxRows,
 				Timeout:              cfg.sqlAPITimeout,
-				MemoryLimit:          cfg.duckdbMemoryLimit,
+				MemoryLimit:          cfg.extraDuckDBLimit(),
 				Threads:              cfg.queryThreads(),
 				MaxBodyBytes:         cfg.sqlAPIMaxBodyBytes,
 				HotOnly:              cfg.queryHotOnly,
@@ -592,7 +639,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 		}
 
 		if cfg.promqlAPIEnabled {
-			promqlCfg := query.PromQLConfigFromEnv(cfg.dataDir, cfg.routePrefix, cfg.duckdbMemoryLimit, cfg.queryThreads())
+			promqlCfg := query.PromQLConfigFromEnv(cfg.dataDir, cfg.routePrefix, cfg.extraDuckDBLimit(), cfg.queryThreads())
 			promqlCfg.ColdDir = cfg.coldDir
 			promqlCfg.HotOnly = cfg.queryHotOnly
 			promqlCfg.RunJobs = cfg.runJobs
@@ -619,7 +666,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 				RoutePrefix:    cfg.routePrefix,
 				MaxEntries:     cfg.sqlAPIMaxRows,
 				Timeout:        cfg.sqlAPITimeout,
-				MemoryLimit:    cfg.duckdbMemoryLimit,
+				MemoryLimit:    cfg.extraDuckDBLimit(),
 				Threads:        cfg.queryThreads(),
 				RecentLookback: cfg.logsRecentLookback,
 			}
@@ -643,6 +690,20 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 
 func versionLine() string {
 	return fmt.Sprintf("prism-store %s", version.Version)
+}
+
+func (cfg *serverConfig) duckDBBudget() (engineLimit, extraLimit string) {
+	return duckdbmem.SplitBudget(cfg.duckdbMemoryLimit, cfg.ephemeralDuckdbMemory)
+}
+
+func (cfg *serverConfig) engineDuckDBLimit() string {
+	engineLimit, _ := cfg.duckDBBudget()
+	return engineLimit
+}
+
+func (cfg *serverConfig) extraDuckDBLimit() string {
+	_, extraLimit := cfg.duckDBBudget()
+	return extraLimit
 }
 
 // RunBackgroundLoop runs lifecycle tickers until ctx is cancelled.
@@ -740,7 +801,11 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	pprofSrv, err := startPprof(ctx, cfg, logger, errCh)
+	if err != nil {
+		return err
+	}
 	go func() {
 		logger.Info("prism-store listening",
 			"mode", "cluster",
@@ -759,6 +824,9 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 			defer shutdownCancel()
 			_ = srv.Shutdown(shutdownCtx)
+			if pprofSrv != nil {
+				_ = pprofSrv.Shutdown(shutdownCtx)
+			}
 			return err
 		}
 	}
@@ -767,6 +835,11 @@ func runCluster(ctx context.Context, cfg *serverConfig, clients map[string]*url.
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("pprof shutdown: %w", err)
+		}
 	}
 	logger.Info("prism-store stopped")
 	return nil
@@ -813,6 +886,9 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		return fmt.Errorf("auth mode: %w", err)
 	}
 
+	duckdbmem.Install(duckdbmem.NewGate(1))
+	defer duckdbmem.Install(nil)
+
 	now := time.Now
 	sqlLimiter := queue.NewLimiter(queue.LimiterConfig{
 		Enabled:     cfg.sqlAPIQueueEnabled,
@@ -826,7 +902,8 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		ColdDir:              cfg.coldDir,
 		HotWindow:            cfg.hotWindow,
 		Threads:              cfg.duckdbThreads,
-		MemoryLimit:          cfg.duckdbMemoryLimit,
+		MemoryLimit:          cfg.engineDuckDBLimit(),
+		EphemeralMemoryLimit: cfg.extraDuckDBLimit(),
 		MaxOpenTenants:       cfg.maxOpenTenants,
 		LogCoalesceMaxAge:    cfg.logCoalesceMaxAge,
 		LogCoalesceMaxBytes:  cfg.logCoalesceMaxBytes,
@@ -856,7 +933,7 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		RollupSteps:               cfg.rollupSteps,
 		MaxTier:                   cfg.maxTier,
 		Threads:                   cfg.duckdbThreads,
-		MemoryLimit:               cfg.duckdbMemoryLimit,
+		MemoryLimit:               cfg.extraDuckDBLimit(),
 		MergeSegmentFormat:        cfg.parsedMergeFormat(),
 		DuckDBStorageVersion:      cfg.duckdbStorageVersion,
 		Logger:                    logger,
@@ -909,7 +986,11 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		}
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
+	pprofSrv, err := startPprof(ctx, cfg, logger, errCh)
+	if err != nil {
+		return err
+	}
 	go func() {
 		logger.Info("prism-store listening",
 			"mode", cfg.mode,
@@ -949,6 +1030,9 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 			if adminSrv != nil {
 				_ = adminSrv.Shutdown(shutdownCtx)
 			}
+			if pprofSrv != nil {
+				_ = pprofSrv.Shutdown(shutdownCtx)
+			}
 			return err
 		}
 	}
@@ -961,6 +1045,11 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 	if adminSrv != nil {
 		if err := adminSrv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("admin shutdown: %w", err)
+		}
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("pprof shutdown: %w", err)
 		}
 	}
 	if flightDone != nil {
@@ -1054,6 +1143,7 @@ func main() {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := loadConfig()
+	applyPprofCLI(&cfg, os.Args[1:])
 	if err := cfg.validateSegmentFormats(); err != nil {
 		logger.Error("prism-store config", "err", err)
 		os.Exit(1)

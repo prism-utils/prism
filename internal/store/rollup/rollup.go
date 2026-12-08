@@ -11,6 +11,7 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/layout"
 	"github.com/prism-utils/prism/internal/store/metrics"
 )
@@ -58,11 +59,12 @@ func toInterval(s string) string {
 
 // Builder materializes rollup parquet files from merged tier inputs.
 type Builder struct {
-	dataDir   string
-	tenant    string
-	steps     []Step
-	db        *sql.DB
-	connector *duckdb.Connector
+	dataDir      string
+	tenant       string
+	steps        []Step
+	db           *sql.DB
+	connector    *duckdb.Connector
+	extraRelease func()
 }
 
 // BuilderConfig holds DuckDB caps for rollup COPY workers.
@@ -73,8 +75,15 @@ type BuilderConfig struct {
 
 // NewBuilder creates a rollup builder.
 func NewBuilder(dataDir, tenant string, steps []Step, cfg BuilderConfig) (*Builder, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), duckdbmem.AcquireWait)
+	defer cancel()
+	release, err := duckdbmem.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("rollup: %w", err)
+	}
 	connector, err := duckdb.NewConnector("", rollupInitFn(cfg))
 	if err != nil {
+		release()
 		return nil, err
 	}
 	metrics.DuckDBOpen(metrics.RoleRollup)
@@ -82,11 +91,12 @@ func NewBuilder(dataDir, tenant string, steps []Step, cfg BuilderConfig) (*Build
 		steps = ParseSteps("")
 	}
 	return &Builder{
-		dataDir:   dataDir,
-		tenant:    tenant,
-		steps:     steps,
-		db:        sql.OpenDB(connector),
-		connector: connector,
+		dataDir:      dataDir,
+		tenant:       tenant,
+		steps:        steps,
+		db:           sql.OpenDB(connector),
+		connector:    connector,
+		extraRelease: release,
 	}, nil
 }
 
@@ -103,6 +113,10 @@ func (b *Builder) Close() error {
 		}
 		b.connector = nil
 		metrics.DuckDBClose(metrics.RoleRollup)
+	}
+	if b.extraRelease != nil {
+		b.extraRelease()
+		b.extraRelease = nil
 	}
 	return err
 }

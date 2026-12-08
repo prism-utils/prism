@@ -16,6 +16,7 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
@@ -208,7 +209,7 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 		// snapshot interval). A tenant with no segment files still answers via
 		// an empty, correctly-typed `metrics` view, so freshly-provisioned /
 		// hot-only-empty tenants return zero rows rather than a misleading 400.
-		if cfg.RunJobs {
+		if cfg.RunJobs && !eng.SnapshotInFlight(ns) {
 			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
 			if err := eng.ExportHotSnapshot(ns); err != nil {
 				logger.Error("sql hot snapshot", "ns", ns, "err", err)
@@ -510,8 +511,15 @@ func queryJSON(ctx context.Context, conn *sql.Conn, userSQL string, rowCap int) 
 }
 
 func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
+	wait, cancel := context.WithTimeout(ctx, duckdbmem.AcquireWait)
+	defer cancel()
+	release, err := duckdbmem.Acquire(wait)
+	if err != nil {
+		return nil, nil, err
+	}
 	connector, err := duckdb.NewConnector(":memory:", nil)
 	if err != nil {
+		release()
 		return nil, nil, fmt.Errorf("query: duckdb connector: %w", err)
 	}
 	metrics.DuckDBOpen(role)
@@ -522,6 +530,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 		return nil, nil, fmt.Errorf("query: sandbox conn: %w", err)
 	}
 	if err := applySandboxBootstrap(ctx, conn, tenantRoot, limits); err != nil {
@@ -529,6 +538,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 		return nil, nil, err
 	}
 	cleanup := func() {
@@ -536,6 +546,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 	}
 	return conn, cleanup, nil
 }
@@ -1049,6 +1060,11 @@ func wrapSandboxErr(err error) error {
 func writeSQLErr(w http.ResponseWriter, ctx context.Context, err error, logger *slog.Logger, ns, op string) {
 	if httperr.IsCanceled(err) || httperr.IsCanceled(ctx.Err()) {
 		httperr.Write(w)
+		return
+	}
+	if errors.Is(err, duckdbmem.ErrBusy) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many concurrent queries", http.StatusTooManyRequests)
 		return
 	}
 	if errors.Is(err, errSandboxExec) || errors.Is(err, errEmptySQL) ||
