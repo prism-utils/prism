@@ -45,12 +45,12 @@ keep-list so kubelet scrapes can be bounded when re-enabled.
 
 ## 5. Acceptance checklist
 
-- [ ] Empty-tenant Grafana volume SQL (`coalesce(stream,'') ~ …`) returns HTTP 200 and zero rows
-- [ ] Last-hour window with no files in range returns HTTP 200 (not 400)
-- [ ] Loki empty tenant `{job="prism", stream=~".*"}` stays HTTP 200 empty
-- [ ] Prometheus parser `keep` retains only listed `__name__` values
-- [ ] Empty `keep` still parses every sample
-- [ ] Tests written first (a `test:` commit precedes implementation)
+- [x] Empty-tenant Grafana volume SQL (`coalesce(stream,'') ~ …`) returns HTTP 200 and zero rows
+- [x] Last-hour window with no files in range returns HTTP 200 (not 400)
+- [x] Loki empty tenant `{job="prism", stream=~".*"}` stays HTTP 200 empty
+- [x] Prometheus parser `keep` retains only listed `__name__` values
+- [x] Empty `keep` still parses every sample
+- [x] Tests written first (a `test:` commit precedes implementation)
 - [ ] `make lint test` green locally
 
 ## 6. Mandatory review gates

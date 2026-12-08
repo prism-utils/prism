@@ -50,7 +50,14 @@ type Config struct {
 }
 
 // Validate implements component.Config.
-func (*Config) Validate() error { return nil }
+func (c *Config) Validate() error {
+	for i, name := range c.Keep {
+		if name == "" {
+			return fmt.Errorf("prometheus.keep[%d]: must not be empty", i)
+		}
+	}
+	return nil
+}
 
 type factory struct{}
 
@@ -61,13 +68,24 @@ func (factory) Type() string                    { return Type }
 func (factory) DefaultConfig() component.Config { return &Config{} }
 
 func (factory) Create(cfg component.Config, _ component.Settings) (component.Parser, error) {
-	if _, ok := cfg.(*Config); !ok {
+	c, ok := cfg.(*Config)
+	if !ok {
 		return nil, fmt.Errorf("parser/prometheus: unexpected config type %T", cfg)
 	}
-	return &parser{}, nil
+	var keep map[string]struct{}
+	if len(c.Keep) > 0 {
+		keep = make(map[string]struct{}, len(c.Keep))
+		for _, name := range c.Keep {
+			keep[name] = struct{}{}
+		}
+	}
+	return &parser{keep: keep}, nil
 }
 
-type parser struct{ mem memory.Allocator }
+type parser struct {
+	mem  memory.Allocator
+	keep map[string]struct{}
+}
 
 func (p *parser) Start(_ context.Context, host component.Host) error {
 	if host != nil {
@@ -111,6 +129,11 @@ func (p *parser) Parse(_ context.Context, in data.RawBatch) (data.RecordBatch, e
 		s, err := parseLine(line)
 		if err != nil {
 			return data.RecordBatch{}, fmt.Errorf("parser/prometheus: %w", err)
+		}
+		if len(p.keep) > 0 {
+			if _, ok := p.keep[s.name]; !ok {
+				continue
+			}
 		}
 		s.labels = mergeLabels(s.labels, in.Labels, baseKeys)
 		nameB.Append(s.name)

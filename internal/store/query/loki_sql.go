@@ -23,6 +23,8 @@ const emptyLokiLogsViewSQL = `SELECT ` +
 	`CAST(NULL AS VARCHAR) AS format, ` +
 	`CAST(NULL AS VARCHAR) AS template, ` +
 	`CAST(NULL AS BIGINT) AS count, ` +
+	`CAST(NULL AS VARCHAR) AS stream, ` +
+	`CAST(NULL AS VARCHAR) AS job, ` +
 	`CAST(NULL AS BIGINT) AS ` + lokiTSColumn + ` ` +
 	`WHERE 1=0`
 
