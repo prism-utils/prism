@@ -28,6 +28,7 @@ type Registry struct {
 
 	queueRejected *prometheus.CounterVec
 	queueWait     prometheus.Histogram
+	ingestDropped *prometheus.CounterVec
 
 	ticks        *prometheus.CounterVec
 	tickErrors   *prometheus.CounterVec
@@ -86,7 +87,7 @@ func New(cfg Config) *Registry {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		r.httpRequests, r.httpDuration, r.queries, r.queryErrors,
 		r.queryRequests, r.queryDuration, r.queryInflight,
-		r.queueRejected, r.queueWait,
+		r.queueRejected, r.queueWait, r.ingestDropped,
 		r.ticks, r.tickErrors, r.tickDuration, r.tickSuccess,
 		r.tierSegments, r.landingFiles, r.landingLimit, r.compactionCPU,
 		r.promoteAttempts, r.promoteSuccesses, r.promoteRetries, r.promoteBytes, r.promoteTmp,

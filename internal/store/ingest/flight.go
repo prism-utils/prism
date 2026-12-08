@@ -171,6 +171,9 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 		return stream.Send(&flight.PutResult{})
 	}
 	body := buf.Bytes()
+	if !admitQuota(&s.cfg, s.eng, s.log, tenant, body, true) {
+		return status.Error(codes.ResourceExhausted, "ingest: tenant ingest limit exceeded")
+	}
 	if isLogArtifact(artifact) {
 		n, err := s.eng.LandLogWindow(tenant, artifact, bytes.NewReader(body))
 		if err != nil {
@@ -182,6 +185,7 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 		if n > 0 {
 			s.log.Debug("flight landed log duckdb window", "ns", tenant, "artifact", artifact, "bytes", n)
 		}
+		commitQuotaBytes(&s.cfg, tenant, int64(len(body)))
 		return stream.Send(&flight.PutResult{})
 	}
 	if isAlertArtifact(artifact) {
@@ -192,6 +196,7 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 		if n > 0 {
 			s.log.Debug("flight landed alert window", "ns", tenant, "artifact", artifact, "bytes", n)
 		}
+		commitQuotaBytes(&s.cfg, tenant, int64(len(body)))
 		return stream.Send(&flight.PutResult{})
 	}
 	n, err := s.eng.IngestDuckDB(tenant, bytes.NewReader(body))
@@ -204,6 +209,7 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 	if n > 0 {
 		s.log.Debug("flight ingested duckdb", "ns", tenant, "artifact", artifact, "rows", n)
 	}
+	commitQuotaBytes(&s.cfg, tenant, int64(len(body)))
 	return stream.Send(&flight.PutResult{})
 }
 
@@ -249,6 +255,9 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 	if err != nil {
 		return status.Errorf(codes.Internal, "ingest: parquet: %v", err)
 	}
+	if !admitQuota(&s.cfg, s.eng, s.log, tenant, parquetBytes, false) {
+		return status.Error(codes.ResourceExhausted, "ingest: tenant ingest limit exceeded")
+	}
 	if isLogArtifact(artifact) {
 		n, err := s.eng.LandLogWindow(tenant, artifact, bytes.NewReader(parquetBytes))
 		if err != nil {
@@ -257,6 +266,7 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 		if n > 0 {
 			s.log.Debug("flight landed log window", "ns", tenant, "artifact", artifact, "bytes", n)
 		}
+		commitQuotaBytes(&s.cfg, tenant, int64(len(parquetBytes)))
 		return stream.Send(&flight.PutResult{})
 	}
 	if isAlertArtifact(artifact) {
@@ -267,6 +277,7 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 		if n > 0 {
 			s.log.Debug("flight landed alert window", "ns", tenant, "artifact", artifact, "bytes", n)
 		}
+		commitQuotaBytes(&s.cfg, tenant, int64(len(parquetBytes)))
 		return stream.Send(&flight.PutResult{})
 	}
 	n, err := s.eng.Ingest(tenant, bytes.NewReader(parquetBytes))
@@ -276,6 +287,7 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 	if n > 0 {
 		s.log.Debug("flight ingested", "ns", tenant, "artifact", artifact, "rows", n)
 	}
+	commitQuotaBytes(&s.cfg, tenant, int64(len(parquetBytes)))
 	return stream.Send(&flight.PutResult{})
 }
 

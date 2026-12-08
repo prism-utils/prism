@@ -74,6 +74,12 @@ func (r *Registry) buildQueue() {
 		// reach that far to distinguish a slow queue from a saturated one.
 		Buckets: []float64{0.001, 0.01, 0.1, 0.5, 1, 5, 15, 30, 60, 120},
 	})
+
+	r.ingestDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "ingest_dropped_total",
+		Help:      "Ingest windows dropped because a per-tenant series or bytes limit was exceeded.",
+	}, []string{"reason"})
 }
 
 // SetQueueSource attaches the read limiter the gauges are read from. Reading at
@@ -108,6 +114,15 @@ func (r *Registry) ObserveRejected(reason queue.RejectReason, _ time.Duration) {
 		return
 	}
 	r.queueRejected.WithLabelValues(string(reason)).Inc()
+}
+
+// RecordIngestDrop counts one rejected ingest window. Reason is a closed set
+// (series | bytes) supplied by the ingest limiter.
+func (r *Registry) RecordIngestDrop(reason string) {
+	if r.off() {
+		return
+	}
+	r.ingestDropped.WithLabelValues(reason).Inc()
 }
 
 type queueCollector struct {

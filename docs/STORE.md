@@ -308,9 +308,10 @@ HTTP ingest under RBAC uses JWT; Flight keeps the operator `AUTH_MODE` unchanged
 2. Unknown/malformed tenant → `404 unknown tenant`
 3. Unknown/malformed artifact → `404 unknown artifact type`
 4. HTTP body over `MAX_BODY_BYTES` → `413 window too large`
-5. Client closed mid-body (`unexpected EOF` / canceled) → `499 client closed`
+5. Per-tenant writer caps (opt-in, `0` = off): `MAX_SERIES_PER_TENANT` (distinct `__name__`+labels in hot ∪ this window) or `MAX_INGEST_BYTES_PER_TENANT` (accepted bytes this process) → `429 tenant ingest limit exceeded` (Flight `ResourceExhausted`). The window is not landed. `prism_store_ingest_dropped_total{reason="series"|"bytes"}` increments and the handler logs `ingest dropped over tenant limit`.
+6. Client closed mid-body (`unexpected EOF` / canceled) → `499 client closed`
    (nginx-style; not a server fault — agents must not retry-storm on it)
-6. Success → `204 No Content` (rows in `hot_current`, log window landed, or alert-events window landed)
+7. Success → `204 No Content` (rows in `hot_current`, log window landed, or alert-events window landed)
 
 `logs/.meta_generation` bump is concurrency-safe (unique tmp + per-tenant
 mutex) so parallel land/merge/retention cannot 500 on rename ENOENT.

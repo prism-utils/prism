@@ -1,5 +1,7 @@
 package ingest
 
+import "sync"
+
 // AuthMode selects how ingest requests are authenticated.
 type AuthMode string
 
@@ -18,4 +20,14 @@ type Config struct {
 	IngestToken      string
 	AuthMode         AuthMode
 	RoutePrefix      string
+	// MaxSeriesPerTenant caps distinct (__name__, labels) in hot ∪ this window.
+	// 0 disables. Over limit → 429, window not landed.
+	MaxSeriesPerTenant int64
+	// MaxIngestBytesPerTenant caps accepted ingest bytes per tenant for the
+	// process lifetime. 0 disables. Over limit → 429.
+	MaxIngestBytesPerTenant int64
+	Drop                    DropRecorder
+
+	quotaOnce  sync.Once
+	quotaBytes *byteTracker
 }
