@@ -248,6 +248,8 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("FLIGHT_ADDR", ":9091")
 	t.Setenv("ALLOWED_ARTIFACTS", "metrics-raw,logs-raw")
 	t.Setenv("MAX_BODY_BYTES", "1048576")
+	t.Setenv("MAX_SERIES_PER_TENANT", "10000")
+	t.Setenv("MAX_INGEST_BYTES_PER_TENANT_PER_MIN", "10485760")
 	t.Setenv("INGEST_TOKEN", "tok")
 	t.Setenv("AUTH_MODE", "bearer")
 	t.Setenv("ROUTE_PREFIX", "/api")
@@ -267,6 +269,12 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	if cfg.maxBodyBytes != 1048576 {
 		t.Fatalf("maxBodyBytes = %d", cfg.maxBodyBytes)
 	}
+	if cfg.maxSeriesPerTenant != 10000 {
+		t.Fatalf("maxSeriesPerTenant = %d", cfg.maxSeriesPerTenant)
+	}
+	if cfg.maxIngestBytesPerTenantPerMin != 10485760 {
+		t.Fatalf("maxIngestBytesPerTenantPerMin = %d", cfg.maxIngestBytesPerTenantPerMin)
+	}
 	if cfg.ingestToken != "tok" {
 		t.Fatalf("ingestToken = %q", cfg.ingestToken)
 	}
@@ -282,7 +290,9 @@ func clearStoreEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"LISTEN_ADDR", "DATA_DIR", "FLIGHT_ADDR", "ALLOWED_ARTIFACTS",
-		"MAX_BODY_BYTES", "INGEST_TOKEN", "AUTH_MODE", "ROUTE_PREFIX",
+		"MAX_BODY_BYTES", "MAX_SERIES_PER_TENANT", "MAX_INGEST_BYTES_PER_TENANT",
+		"MAX_INGEST_BYTES_PER_TENANT_PER_MIN",
+		"INGEST_TOKEN", "AUTH_MODE", "ROUTE_PREFIX",
 		"QUERY_HOT_ONLY", "RUN_JOBS", "MODE", "CLIENT_TENANTS", "CLUSTER_CLIENTS",
 		"SQL_API_QUEUE_ENABLED", "SQL_API_MAX_INFLIGHT", "SQL_API_MAX_QUEUE",
 		"SQL_API_QUEUE_TIMEOUT_MS", "MAX_OPEN_TENANTS", "DUCKDB_THREADS", "DUCKDB_MEMORY_LIMIT",

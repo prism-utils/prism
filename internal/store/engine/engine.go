@@ -89,6 +89,14 @@ type Engine struct {
 	// exportGroup collapses overlapping hot snapshot exports for one tenant into
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
+
+	seriesMu       sync.Mutex
+	seriesByTenant map[string]*cachedSeries
+}
+
+type cachedSeries struct {
+	keys   map[string]struct{}
+	loaded time.Time
 }
 
 // New builds an Engine. now defaults to time.Now when nil.
@@ -115,12 +123,13 @@ func New(cfg Config, now func() time.Time) *Engine { //nolint:gocritic // Config
 		now = time.Now
 	}
 	return &Engine{
-		cfg:      cfg,
-		clock:    now,
-		log:      slog.Default(),
-		lru:      newTenantLRU(cfg.MaxOpenTenants),
-		flushAt:  make(map[string]time.Time),
-		coalesce: make(map[logCoalesceKey]*logCoalesceBuf),
+		cfg:            cfg,
+		clock:          now,
+		log:            slog.Default(),
+		lru:            newTenantLRU(cfg.MaxOpenTenants),
+		flushAt:        make(map[string]time.Time),
+		coalesce:       make(map[logCoalesceKey]*logCoalesceBuf),
+		seriesByTenant: make(map[string]*cachedSeries),
 	}
 }
 
@@ -412,6 +421,7 @@ func (e *Engine) flushTenant(tenant string) error {
 		return fmt.Errorf("engine: drop hot_prev: %w", err)
 	}
 	e.clearFlushSchedule(tenant)
+	e.InvalidateSeriesCache(tenant)
 	if err := metricsmeta.SyncAfterChangeRoots(context.Background(), e.cfg.DataDir, e.cfg.ColdDir, tenant); err != nil {
 		return fmt.Errorf("engine: metrics catalog: %w", err)
 	}

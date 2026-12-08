@@ -813,6 +813,9 @@ see [`STORE.md`](STORE.md).
 | `LOG_COALESCE_MAX_AGE_SECONDS` | int (seconds) | `0` (off) | When `> 0` (or bytes set), buffer same-artifact lands and seal one Parquet after this age. |
 | `LOG_COALESCE_MAX_BYTES` | int (bytes) | `0` (off) | Seal coalesced log buffer when pending bytes reach this size. |
 | `MAX_BODY_BYTES` | int64 (bytes) | `268435456` | Maximum HTTP ingest body size (256 MiB). |
+| `MAX_SERIES_PER_TENANT` | int64 | `0` (off) | Distinct (`__name__`, labels) cap per tenant for **metrics** windows only. Hot series count is cached (refresh on flush or 30s TTL); each ingest DISTINCTs the incoming window only and drops **new** series over the cap. A window of only overflowing new series is `429`. Logs / `alert-events` are never gated. `prism_store_ingest_dropped_total{reason="series"}` + warn log. |
+| `MAX_INGEST_BYTES_PER_TENANT_PER_MIN` | int64 (bytes) | `0` (off) | Metrics ingest token bucket per tenant. Refills to this many bytes every minute. Over budget → `429` / `ResourceExhausted`, `reason="bytes"`. Logs / `alert-events` are not metered. |
+| `MAX_INGEST_BYTES_PER_TENANT` | int64 (bytes) | `0` (off) | Legacy alias for `MAX_INGEST_BYTES_PER_TENANT_PER_MIN` when the `_PER_MIN` var is unset. |
 | `MAX_OPEN_TENANTS` | int | `32` | LRU cap on concurrently open per-tenant DuckDB engines (`engine.duckdb`). |
 | `MAX_SEGMENT_BYTES` | int64 (bytes) | `2147483648` | Segment seal threshold (2 GiB); sealed segments (`Bytes ≥` this) are never merge inputs for metrics tiers **or** logs landing/tiers. Once a merge is triggered, unsealed candidates pack toward this budget. |
 | `MAX_TIER` | int | `8` | Highest tier directory scanned (`L0`…`L8`). |

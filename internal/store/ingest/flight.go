@@ -32,7 +32,7 @@ import (
 // FlightServer receives DoPut streams and lands Parquet or DuckDB windows via the engine.
 type FlightServer struct {
 	flight.BaseFlightServer
-	cfg  Config
+	cfg  *Config
 	eng  *engine.Engine
 	log  *slog.Logger
 	mem  memory.Allocator
@@ -57,7 +57,7 @@ func NewFlightServer(cfg *Config, eng *engine.Engine, log *slog.Logger, opts ...
 		log = slog.Default()
 	}
 	s := &FlightServer{
-		cfg:  *cfg,
+		cfg:  cfg,
 		eng:  eng,
 		log:  log,
 		mem:  memory.DefaultAllocator,
@@ -194,6 +194,10 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 		}
 		return stream.Send(&flight.PutResult{})
 	}
+	ok, _ := admitQuota(s.cfg, s.eng, s.log, tenant, body, true)
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "ingest: tenant ingest limit exceeded")
+	}
 	n, err := s.eng.IngestDuckDB(tenant, bytes.NewReader(body))
 	if err != nil {
 		if errors.Is(err, engine.ErrIncompatibleDuckDBStorage) {
@@ -204,6 +208,7 @@ func (s *FlightServer) doPutDuckDB(stream flight.FlightService_DoPutServer, firs
 	if n > 0 {
 		s.log.Debug("flight ingested duckdb", "ns", tenant, "artifact", artifact, "rows", n)
 	}
+	commitQuotaBytes(s.cfg, tenant, int64(len(body)))
 	return stream.Send(&flight.PutResult{})
 }
 
@@ -269,6 +274,13 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 		}
 		return stream.Send(&flight.PutResult{})
 	}
+	ok, land := admitQuota(s.cfg, s.eng, s.log, tenant, parquetBytes, false)
+	if !ok {
+		return status.Error(codes.ResourceExhausted, "ingest: tenant ingest limit exceeded")
+	}
+	if land != nil {
+		parquetBytes = land
+	}
 	n, err := s.eng.Ingest(tenant, bytes.NewReader(parquetBytes))
 	if err != nil {
 		return status.Errorf(codes.Internal, "ingest: land: %v", err)
@@ -276,6 +288,7 @@ func (s *FlightServer) doPutArrow(stream flight.FlightService_DoPutServer, first
 	if n > 0 {
 		s.log.Debug("flight ingested", "ns", tenant, "artifact", artifact, "rows", n)
 	}
+	commitQuotaBytes(s.cfg, tenant, int64(len(parquetBytes)))
 	return stream.Send(&flight.PutResult{})
 }
 

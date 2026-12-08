@@ -71,6 +71,25 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 			return
 		}
 
+		var quotaPayload []byte
+		if cfg.quotaEnabled() {
+			quotaPayload, err = io.ReadAll(stream)
+			if err != nil {
+				writeIngestError(w, logger, ns, artifact, "ingest read failed", err)
+				return
+			}
+			//nolint:contextcheck // series peek uses engine's own DB context
+			ok, land := admitQuota(cfg, eng, logger, ns, quotaPayload, isDuckDB)
+			if !ok {
+				http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
+				return
+			}
+			if land != nil {
+				quotaPayload = land
+			}
+			stream = bytes.NewReader(quotaPayload)
+		}
+
 		var n int64
 		if isDuckDB {
 			//nolint:contextcheck // engine owns DB context for ingest/flush
@@ -82,6 +101,9 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 		if err != nil {
 			writeIngestError(w, logger, ns, artifact, "ingest failed", err)
 			return
+		}
+		if len(quotaPayload) > 0 {
+			commitQuotaBytes(cfg, ns, int64(len(quotaPayload)))
 		}
 		if n == 0 {
 			w.WriteHeader(http.StatusNoContent)
