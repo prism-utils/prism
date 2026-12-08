@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/testparquet"
 	"github.com/stretchr/testify/require"
 )
@@ -52,16 +53,29 @@ func TestOpenEphemeralSQL_unsetMemoryLimitStillCaps(t *testing.T) {
 	require.NotContains(t, strings.ToLower(mem), "gib")
 }
 
+func TestEngineExtraMemoryLimitIsNotTheEngineBudget(t *testing.T) {
+	t.Parallel()
+	e := New(Config{DataDir: t.TempDir(), HotWindow: time.Hour, MemoryLimit: "307MB", EphemeralMemoryLimit: "102MB"}, time.Now)
+	t.Cleanup(func() { _ = e.Close() })
+	require.Equal(t, "102MB", e.extraMemoryLimit())
+	e2 := New(Config{DataDir: t.TempDir(), HotWindow: time.Hour, MemoryLimit: "307MB"}, time.Now)
+	t.Cleanup(func() { _ = e2.Close() })
+	require.Equal(t, "102MB", e2.extraMemoryLimit())
+}
+
 func TestConcurrentSnapshotCountDistinctIngestStaysCapped(t *testing.T) {
 	if testing.Short() {
 		t.Skip("rss pressure test")
 	}
+	t.Cleanup(func() { duckdbmem.Install(nil) })
+	duckdbmem.Install(duckdbmem.NewGate(1))
 	start := time.Unix(1700000000, 0).UTC()
 	e := New(Config{
-		DataDir:     t.TempDir(),
-		HotWindow:   time.Hour,
-		MemoryLimit: "64MB",
-		Threads:     1,
+		DataDir:              t.TempDir(),
+		HotWindow:            time.Hour,
+		MemoryLimit:          "64MB",
+		EphemeralMemoryLimit: "32MB",
+		Threads:              1,
 	}, func() time.Time { return start })
 	t.Cleanup(func() { _ = e.Close() })
 

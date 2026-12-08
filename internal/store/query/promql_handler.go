@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/storage"
 
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
@@ -475,6 +476,8 @@ func parseExprError(err error) *apiError {
 
 func execError(err error) *apiError {
 	switch {
+	case errors.Is(err, duckdbmem.ErrBusy):
+		return &apiError{status: http.StatusTooManyRequests, typ: errTypeInternal, msg: "too many concurrent queries"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &apiError{status: http.StatusServiceUnavailable, typ: errTypeTimeout, msg: "query timed out"}
 	case httperr.IsCanceled(err):

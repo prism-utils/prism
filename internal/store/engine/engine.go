@@ -51,20 +51,20 @@ const (
 	hotCurrentTable = "hot_current"
 	hotPrevTable    = "hot_prev"
 	defaultLRUSize  = 32
-	// defaultEphemeralMemoryLimit caps in-memory DuckDB when Config.MemoryLimit
-	// is unset. DuckDB's own default is ~80% of host RAM per instance.
-	defaultEphemeralMemoryLimit = "128MB"
 )
 
 // Config holds per-tenant DuckDB engine settings.
 type Config struct {
-	DataDir              string
-	ColdDir              string
-	HotWindow            time.Duration
-	MaxOpenTenants       int
-	RowGroupSize         int
-	Threads              int
-	MemoryLimit          string
+	DataDir        string
+	ColdDir        string
+	HotWindow      time.Duration
+	MaxOpenTenants int
+	RowGroupSize   int
+	Threads        int
+	MemoryLimit    string
+	// EphemeralMemoryLimit caps extra DuckDB instances (COUNT DISTINCT parquet,
+	// window filter). Empty derives one third of MemoryLimit, or 128MB.
+	EphemeralMemoryLimit string
 	LogCoalesceMaxAge    time.Duration
 	LogCoalesceMaxBytes  int64
 	HotSegmentFormat     segformat.Format // parquet (default) or duckdb

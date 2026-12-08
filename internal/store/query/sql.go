@@ -16,6 +16,7 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	"github.com/prism-utils/prism/internal/store/httperr"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
@@ -510,8 +511,13 @@ func queryJSON(ctx context.Context, conn *sql.Conn, userSQL string, rowCap int) 
 }
 
 func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimits, role string) (*sql.Conn, func(), error) {
+	release, err := duckdbmem.Acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	connector, err := duckdb.NewConnector(":memory:", nil)
 	if err != nil {
+		release()
 		return nil, nil, fmt.Errorf("query: duckdb connector: %w", err)
 	}
 	metrics.DuckDBOpen(role)
@@ -522,6 +528,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 		return nil, nil, fmt.Errorf("query: sandbox conn: %w", err)
 	}
 	if err := applySandboxBootstrap(ctx, conn, tenantRoot, limits); err != nil {
@@ -529,6 +536,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 		return nil, nil, err
 	}
 	cleanup := func() {
@@ -536,6 +544,7 @@ func openSandboxConn(ctx context.Context, tenantRoot string, limits sandboxLimit
 		_ = db.Close()
 		_ = connector.Close()
 		metrics.DuckDBClose(role)
+		release()
 	}
 	return conn, cleanup, nil
 }
@@ -1049,6 +1058,11 @@ func wrapSandboxErr(err error) error {
 func writeSQLErr(w http.ResponseWriter, ctx context.Context, err error, logger *slog.Logger, ns, op string) {
 	if httperr.IsCanceled(err) || httperr.IsCanceled(ctx.Err()) {
 		httperr.Write(w)
+		return
+	}
+	if errors.Is(err, duckdbmem.ErrBusy) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "too many concurrent queries", http.StatusTooManyRequests)
 		return
 	}
 	if errors.Is(err, errSandboxExec) || errors.Is(err, errEmptySQL) ||

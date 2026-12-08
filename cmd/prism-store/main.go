@@ -82,6 +82,7 @@ import (
 	"github.com/prism-utils/prism/internal/config"
 	"github.com/prism-utils/prism/internal/store/admin"
 	"github.com/prism-utils/prism/internal/store/cluster"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/engine"
 	storeingest "github.com/prism-utils/prism/internal/store/ingest"
 	"github.com/prism-utils/prism/internal/store/lifecycle"
@@ -180,6 +181,7 @@ type serverConfig struct {
 	duckdbThreads                 int
 	queryDuckdbThreads            int
 	duckdbMemoryLimit             string
+	ephemeralDuckdbMemory         string
 	queryHotOnly                  bool
 	sqlAPIEnabled                 bool
 	sqlAPIMaxRows                 int
@@ -251,6 +253,7 @@ func loadConfig() serverConfig {
 		duckdbThreads:                 envIntZero("DUCKDB_THREADS"),
 		queryDuckdbThreads:            envIntZero("QUERY_DUCKDB_THREADS"),
 		duckdbMemoryLimit:             os.Getenv("DUCKDB_MEMORY_LIMIT"),
+		ephemeralDuckdbMemory:         os.Getenv("PRISM_EPHEMERAL_DUCKDB_MEMORY"),
 		queryHotOnly:                  envBool("QUERY_HOT_ONLY", false),
 		sqlAPIEnabled:                 envBool("SQL_API_ENABLED", true),
 		sqlAPIMaxRows:                 envInt("SQL_API_MAX_ROWS", 100000),
@@ -617,7 +620,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 				RoutePrefix:          cfg.routePrefix,
 				MaxRows:              cfg.sqlAPIMaxRows,
 				Timeout:              cfg.sqlAPITimeout,
-				MemoryLimit:          cfg.duckdbMemoryLimit,
+				MemoryLimit:          cfg.extraDuckDBLimit(),
 				Threads:              cfg.queryThreads(),
 				MaxBodyBytes:         cfg.sqlAPIMaxBodyBytes,
 				HotOnly:              cfg.queryHotOnly,
@@ -636,7 +639,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 		}
 
 		if cfg.promqlAPIEnabled {
-			promqlCfg := query.PromQLConfigFromEnv(cfg.dataDir, cfg.routePrefix, cfg.duckdbMemoryLimit, cfg.queryThreads())
+			promqlCfg := query.PromQLConfigFromEnv(cfg.dataDir, cfg.routePrefix, cfg.extraDuckDBLimit(), cfg.queryThreads())
 			promqlCfg.ColdDir = cfg.coldDir
 			promqlCfg.HotOnly = cfg.queryHotOnly
 			promqlCfg.RunJobs = cfg.runJobs
@@ -663,7 +666,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 				RoutePrefix:    cfg.routePrefix,
 				MaxEntries:     cfg.sqlAPIMaxRows,
 				Timeout:        cfg.sqlAPITimeout,
-				MemoryLimit:    cfg.duckdbMemoryLimit,
+				MemoryLimit:    cfg.extraDuckDBLimit(),
 				Threads:        cfg.queryThreads(),
 				RecentLookback: cfg.logsRecentLookback,
 			}
@@ -687,6 +690,20 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 
 func versionLine() string {
 	return fmt.Sprintf("prism-store %s", version.Version)
+}
+
+func (cfg *serverConfig) duckDBBudget() (engineLimit, extraLimit string) {
+	return duckdbmem.SplitBudget(cfg.duckdbMemoryLimit, cfg.ephemeralDuckdbMemory)
+}
+
+func (cfg *serverConfig) engineDuckDBLimit() string {
+	engineLimit, _ := cfg.duckDBBudget()
+	return engineLimit
+}
+
+func (cfg *serverConfig) extraDuckDBLimit() string {
+	_, extraLimit := cfg.duckDBBudget()
+	return extraLimit
 }
 
 // RunBackgroundLoop runs lifecycle tickers until ctx is cancelled.
@@ -869,6 +886,9 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		return fmt.Errorf("auth mode: %w", err)
 	}
 
+	duckdbmem.Install(duckdbmem.NewGate(1))
+	defer duckdbmem.Install(nil)
+
 	now := time.Now
 	sqlLimiter := queue.NewLimiter(queue.LimiterConfig{
 		Enabled:     cfg.sqlAPIQueueEnabled,
@@ -882,7 +902,8 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		ColdDir:              cfg.coldDir,
 		HotWindow:            cfg.hotWindow,
 		Threads:              cfg.duckdbThreads,
-		MemoryLimit:          cfg.duckdbMemoryLimit,
+		MemoryLimit:          cfg.engineDuckDBLimit(),
+		EphemeralMemoryLimit: cfg.extraDuckDBLimit(),
 		MaxOpenTenants:       cfg.maxOpenTenants,
 		LogCoalesceMaxAge:    cfg.logCoalesceMaxAge,
 		LogCoalesceMaxBytes:  cfg.logCoalesceMaxBytes,
@@ -912,7 +933,7 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		RollupSteps:               cfg.rollupSteps,
 		MaxTier:                   cfg.maxTier,
 		Threads:                   cfg.duckdbThreads,
-		MemoryLimit:               cfg.duckdbMemoryLimit,
+		MemoryLimit:               cfg.extraDuckDBLimit(),
 		MergeSegmentFormat:        cfg.parsedMergeFormat(),
 		DuckDBStorageVersion:      cfg.duckdbStorageVersion,
 		Logger:                    logger,

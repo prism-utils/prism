@@ -837,10 +837,10 @@ multi-arch image (`ghcr.io/prism-utils/prism-alert`) and the project-agnostic
 with `MaxInFlight=2`, `MaxQueue=128`, and a `120 s` wait, and the limiter's live
 state is served on the admin plane as `GET /admin/queue` (caps, in-flight,
 waiting, cumulative shed total) behind the same auth as `/stats`. Sizing follows
-**per-sandbox memory**, not CPU: each sandbox honors `DUCKDB_MEMORY_LIMIT`
-independently, so a shared writer OOM-kills long before it saturates cores
-(`inflight=16` was OOMKilled at 6Gi; `inflight=10` does not fit 10Gi at a
-`6500MB` cap). Depth plus a long wait, not concurrency, absorbs 100+ panel
+**per-sandbox memory**, not CPU: `DUCKDB_MEMORY_LIMIT` is a shared engine+extra
+budget (one extra instance at a time); a shared writer OOM-kills long before it
+saturates cores (`inflight=16` was OOMKilled at 6Gi; `inflight=10` does not fit
+10Gi at a `6500MB` cap). Depth plus a long wait, not concurrency, absorbs 100+ panel
 dashboard fan-out. The snapshot is a plain JSON route rather than a Prometheus
 exporter: atomic reads, no scrape registry or cardinality, and the same admin
 plane a UI already calls for `/stats`.

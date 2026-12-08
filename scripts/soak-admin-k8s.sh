@@ -4,8 +4,8 @@
 #
 # STRESS=1: HOT_SNAPSHOT_SECONDS=5 and POST /sql COUNT DISTINCT each ingest
 # so snapshot + distinct overlap under load (the 1.0.31 OOM shape).
-# /sql opens a second DuckDB at DUCKDB_MEMORY_LIMIT; 768Mi + 307MB engine +
-# 307MB sandbox + 268MiB GOMEMLIMIT can OOMKill. That is the stress case.
+# DUCKDB_MEMORY_LIMIT is the *total* DuckDB budget (store splits engine 2/3 +
+# extra 1/3). Two concurrent /sql hits the extra-instance semaphore (200 vs 429).
 set -euo pipefail
 
 LABEL="${LABEL:?}"
@@ -96,6 +96,10 @@ spec:
         - name: DUCKDB_MEMORY_LIMIT
           value: 307MB
         - name: DUCKDB_THREADS
+          value: "1"
+        - name: SQL_API_QUEUE_ENABLED
+          value: "false"
+        - name: SQL_API_MAX_INFLIGHT
           value: "1"
         - name: GOMEMLIMIT
           value: 268MiB
@@ -201,6 +205,9 @@ INGEST_URL="http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/ingest/metrics-raw"
 POSTS=0
 OK=0
 FAIL=0
+SQL_OK=0
+SQL_REJECT=0
+SQL_OTHER=0
 next_ingest=$START
 elapsed=0
 while [[ $elapsed -lt $DURATION_SEC ]]; do
@@ -228,12 +235,27 @@ while [[ $elapsed -lt $DURATION_SEC ]]; do
     fi
     next_ingest=$((now + INGEST_EVERY_SEC))
     if [[ "$STRESS" == "1" ]]; then
-      sql_code=$(curl -sS -o /tmp/soak-sql-body-${LABEL}.txt -w '%{http_code}' \
-        -H 'Content-Type: application/json' \
-        --data '{"sql":"SELECT COUNT(*) FROM (SELECT DISTINCT \"__name__\", labels FROM metrics)"}' \
-        --max-time 60 \
-        "http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/sql" || echo 000)
-      echo "sql http=$sql_code at ${elapsed}s" >>"$ROOT/sql-stress.log"
+      SQL_URL="http://127.0.0.1:${PORT}/prism-proxy/${TENANT}/sql"
+      SQL_BODY='{"sql":"SELECT COUNT(*) FROM (SELECT DISTINCT \"__name__\", labels FROM metrics)"}'
+      record_sql() {
+        local n="$1" code
+        code=$(curl -sS -o "${ROOT}/sql-body-${n}.txt" -w '%{http_code}' \
+          -H 'Content-Type: application/json' \
+          --data "$SQL_BODY" --max-time 60 "$SQL_URL" || echo 000)
+        echo "$code" >"${ROOT}/sql-code-${n}.txt"
+      }
+      record_sql 1 &
+      record_sql 2 &
+      wait || true
+      for n in 1 2; do
+        code=$(cat "${ROOT}/sql-code-${n}.txt" 2>/dev/null || echo 000)
+        echo "sql http=$code at ${elapsed}s n=$n" >>"$ROOT/sql-stress.log"
+        case "$code" in
+          200) SQL_OK=$((SQL_OK + 1)) ;;
+          429|503) SQL_REJECT=$((SQL_REJECT + 1)) ;;
+          *) SQL_OTHER=$((SQL_OTHER + 1)) ;;
+        esac
+      done
     fi
   fi
   sample "$elapsed"
@@ -242,7 +264,7 @@ done
 sample "$(($(date +%s) - START))" || true
 
 {
-  echo "label=$LABEL image=$IMAGE posts=$POSTS ok=$OK fail=$FAIL duration=$(($(date +%s) - START))"
+  echo "label=$LABEL image=$IMAGE posts=$POSTS ok=$OK fail=$FAIL sql_ok=$SQL_OK sql_reject=$SQL_REJECT sql_other=$SQL_OTHER duration=$(($(date +%s) - START))"
   kubectl -n "$NS" get pod "$POD" -o jsonpath='phase={.status.phase}{"\n"}' || true
   echo "--- COUNT DISTINCT refresh ---"
   grep -c "hot series count refresh" "$LOG" || echo 0

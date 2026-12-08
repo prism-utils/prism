@@ -26,10 +26,10 @@ top of the already-capped tenant engine.
 
 - [x] Q: CLI vs env for pprof? — A: both. Env `PRISM_PPROF_ENABLED` /
   `PRISM_PPROF_ADDR` is the k8s path; `-pprof` / `-pprof-addr` override on serve.
-- [x] Q: Same DuckDB limit as the engine, or a fraction? — A: same configured
-  `MemoryLimit` and `Threads`. If `MemoryLimit` is unset, ephemeral still SETs
-  `128MB` (never inherit 80% host RAM). Engine `openTenant` unset behavior is
-  unchanged.
+- [x] Q: Same DuckDB limit as the engine, or a fraction? — A: **shared budget**.
+  `DUCKDB_MEMORY_LIMIT` is engine+one extra instance. Extra gets 1/3 (or
+  `PRISM_EPHEMERAL_DUCKDB_MEMORY`, clamped to half). Unset extra still SETs
+  `128MB`. A process gate admits one extra instance; extra `/sql` is 429.
 - [x] Q: Admin mux? — A: pprof is a third listener, not mixed into public or
   admin planes.
 
@@ -44,12 +44,11 @@ top of the already-capped tenant engine.
   - product: operators can `kubectl port-forward` to the loopback-bound port
     via the pod network namespace without exposing ingest.
 
-- Ephemeral SQL DuckDB honors engine `Config.MemoryLimit` / `Threads`.
-  - ref: DuckDB `SET memory_limit` / `current_setting('memory_limit')`;
-    `docs/MEMORY.md` already claims every instance honors `DUCKDB_MEMORY_LIMIT`.
-  - perf: COUNT DISTINCT / parquet DISTINCT no longer open a second 80%-RAM
-    database beside the 307MB engine.
-  - product: matches the writer cgroup model (768Mi / 307MB DuckDB).
+- Shared DuckDB budget: engine 2/3 + extra 1/3 of `DUCKDB_MEMORY_LIMIT`, one
+  extra instance at a time.
+  - ref: 768Mi × 90% = 691Mi; 205MB+102MB+268MiB ≈ 561Mi.
+  - perf: `/sql` COUNT DISTINCT no longer opens a second 307MB DuckDB.
+  - product: STRESS soak must finish 15m with cgroup peak under ~700Mi.
 
 - Soak `STRESS=1` hits snapshot tick + `/sql` COUNT DISTINCT under ingest in
   the existing 768Mi soak pod (copy of admin hot under `/tmp/soak-runs`, never
@@ -65,9 +64,8 @@ top of the already-capped tenant engine.
 - [x] `openEphemeralSQL` applies `memory_limit` + `threads`; test reads
       `SELECT current_setting('memory_limit')`
 - [x] Concurrent snapshot + COUNT DISTINCT + ingest stays within RSS/heap caps
-- [x] Soak script `STRESS=1` mode; 768Mi run on sunset-prod, peak reported
-      (cgroup peak 767.7Mi / RSS 460Mi / OOMKilled 202s — `/sql` COUNT DISTINCT
-      is a second 307MB DuckDB on top of the engine in a 768Mi cgroup)
+- [ ] Soak `STRESS=1` 15m in 768Mi; no OOMKill; cgroup peak under ~700Mi;
+      report served vs rejected `/sql`
 - [x] Tests written first (a `test:` commit precedes implementation)
 - [x] `make lint test` green locally
 

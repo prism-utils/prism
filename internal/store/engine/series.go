@@ -8,7 +8,18 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 )
+
+const extraDuckDBWait = 15 * time.Second
+
+func (e *Engine) extraMemoryLimit() string {
+	if e.cfg.EphemeralMemoryLimit != "" {
+		return e.cfg.EphemeralMemoryLimit
+	}
+	_, eph := duckdbmem.SplitBudget(e.cfg.MemoryLimit, "")
+	return eph
+}
 
 const seriesCacheTTL = 30 * time.Second
 
@@ -128,7 +139,7 @@ func (e *Engine) WindowSeriesKeys(parquet []byte) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = os.Remove(tmp) }()
-	return distinctParquetSeries(e.cfg.MemoryLimit, e.cfg.Threads, tmp)
+	return distinctParquetSeries(e.extraMemoryLimit(), e.cfg.Threads, tmp)
 }
 
 // WindowNewSeriesCount is DISTINCT series in parquet minus those already in
@@ -151,7 +162,7 @@ func (e *Engine) WindowNewSeriesCount(tenant, parquetPath string) (int64, error)
 	start := e.clock()
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
-		return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath)
+		return countDistinctParquet(e.extraMemoryLimit(), e.cfg.Threads, parquetPath)
 	}
 	if err != nil {
 		return 0, err
@@ -166,7 +177,7 @@ func (e *Engine) WindowDistinctCount(parquetPath string) (int64, error) {
 	if parquetPath == "" {
 		return 0, nil
 	}
-	return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath)
+	return countDistinctParquet(e.extraMemoryLimit(), e.cfg.Threads, parquetPath)
 }
 
 // FilterWindowToSeriesLimit rewrites parquet so only series already in
@@ -231,7 +242,7 @@ func (e *Engine) filterWindowFile(tenant, parquetPath string, remaining int64) (
 	) TO '%s' (FORMAT PARQUET)`, escapePath(parquetPath), hotCurrentTable, newPred, escapePath(outPath))
 	if _, err := te.db.ExecContext(context.Background(), q); err != nil {
 		if tableMissing(errString(err)) {
-			return filterWindowNoHot(e.cfg.MemoryLimit, e.cfg.Threads, parquetPath, outPath, remaining)
+			return filterWindowNoHot(e.extraMemoryLimit(), e.cfg.Threads, parquetPath, outPath, remaining)
 		}
 		return nil, err
 	}
@@ -242,6 +253,11 @@ func filterWindowNoHot(memoryLimit string, threads int, inPath, outPath string, 
 	if remaining <= 0 {
 		return nil, nil
 	}
+	release, err := acquireExtraDuckDB()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return nil, err
@@ -289,12 +305,17 @@ func (e *Engine) SeriesCountUnionWindow(tenant string, parquet []byte) (int64, e
 		)`, hotCurrentTable, escapePath(tmp))
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
-		return countDistinctParquet(e.cfg.MemoryLimit, e.cfg.Threads, tmp)
+		return countDistinctParquet(e.extraMemoryLimit(), e.cfg.Threads, tmp)
 	}
 	return n, err
 }
 
 func distinctParquetSeries(memoryLimit string, threads int, path string) ([]string, error) {
+	release, err := acquireExtraDuckDB()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return nil, err
@@ -319,6 +340,11 @@ func distinctParquetSeries(memoryLimit string, threads int, path string) ([]stri
 }
 
 func countDistinctParquet(memoryLimit string, threads int, path string) (int64, error) {
+	release, err := acquireExtraDuckDB()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	db, closer, err := openEphemeralSQL(memoryLimit, threads)
 	if err != nil {
 		return 0, err
@@ -331,10 +357,16 @@ func countDistinctParquet(memoryLimit string, threads int, path string) (int64, 
 	return n, err
 }
 
+func acquireExtraDuckDB() (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), extraDuckDBWait)
+	defer cancel()
+	return duckdbmem.Acquire(ctx)
+}
+
 func openEphemeralSQL(memoryLimit string, threads int) (*sql.DB, func(), error) {
 	mem := memoryLimit
 	if mem == "" {
-		mem = defaultEphemeralMemoryLimit
+		mem = duckdbmem.DefaultEphemeralLimit
 	}
 	connector, err := duckdb.NewConnector("", duckdbSettingsInit(threads, mem))
 	if err != nil {

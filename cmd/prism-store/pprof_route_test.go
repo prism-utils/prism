@@ -58,6 +58,23 @@ func TestLoadConfigPprofEnv(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDuckDBBudgetSplit(t *testing.T) {
+	clearStoreEnv(t)
+	t.Setenv("DUCKDB_MEMORY_LIMIT", "307MB")
+	cfg := loadConfig()
+	if cfg.engineDuckDBLimit() != "205MB" {
+		t.Fatalf("engine DuckDB = %q, want 205MB", cfg.engineDuckDBLimit())
+	}
+	if cfg.extraDuckDBLimit() != "102MB" {
+		t.Fatalf("ephemeral DuckDB = %q, want 102MB", cfg.extraDuckDBLimit())
+	}
+	t.Setenv("PRISM_EPHEMERAL_DUCKDB_MEMORY", "64MB")
+	cfg = loadConfig()
+	if cfg.engineDuckDBLimit() != "243MB" || cfg.extraDuckDBLimit() != "64MB" {
+		t.Fatalf("override split engine=%q extra=%q", cfg.engineDuckDBLimit(), cfg.extraDuckDBLimit())
+	}
+}
+
 func TestApplyPprofCLIOverridesEnv(t *testing.T) {
 	cfg := serverConfig{pprofEnabled: false, pprofAddr: "127.0.0.1:6060"}
 	applyPprofCLI(&cfg, []string{"-pprof", "-pprof-addr", "127.0.0.1:17062"})

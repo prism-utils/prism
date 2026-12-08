@@ -17,8 +17,12 @@ bounded by `MAX_OPEN_TENANTS` (default `32`). Each engine connection uses
 Every `POST /{ns}/sql` request opens an additional **ephemeral in-memory**
 DuckDB sandbox (`:memory:`) that is discarded when the request completes.
 
-Each DuckDB instance (tenant engine, SQL sandbox, merge worker, rollup worker)
-honors `DUCKDB_MEMORY_LIMIT` **independently** when set.
+`DUCKDB_MEMORY_LIMIT` is a **shared budget**, not a per-instance cap. The
+tenant engine gets two thirds; one extra instance (`/sql` sandbox, COUNT
+DISTINCT parquet, merge, or rollup) gets one third (`PRISM_EPHEMERAL_DUCKDB_MEMORY`
+overrides the extra slice, clamped to half the budget). A process-wide
+semaphore admits **at most one** extra instance at a time. Further `/sql`
+requests wait on the request deadline then return `429`.
 
 ---
 
@@ -28,11 +32,15 @@ Treat soft caps as ceilings, not reservations — idle open tenants hold only
 their buffered working set; hot data is disk-backed in `engine.duckdb`.
 
 ```
-peak ≈ (active tenant engines × DUCKDB_MEMORY_LIMIT)
-     + (concurrent /sql sandboxes × DUCKDB_MEMORY_LIMIT)
-     + background merge/rollup DuckDB
-     + Go heap
+peak ≈ engine(2/3 × DUCKDB_MEMORY_LIMIT)
+     + one extra instance(1/3 × DUCKDB_MEMORY_LIMIT)
+     + Go heap (GOMEMLIMIT)
 ```
+
+768Mi writer (apps 35/40/25): `GOMEMLIMIT=268MiB`, `DUCKDB_MEMORY_LIMIT=307MB`
+→ engine 205MB + extra 102MB + 268MiB ≈ **561Mi** (73% of 768, under 90%/691Mi).
+Two extra instances cannot stack: `/sql`, COUNT DISTINCT, merge, and rollup
+share one slot.
 
 Multiply by **concurrently active** operations, not by `MAX_OPEN_TENANTS`.
 An LRU-evicted tenant closes its engine and releases DuckDB memory.
@@ -43,12 +51,11 @@ With `RUN_JOBS=false`, the merge/rollup term drops to zero (see below).
 
 ## `DUCKDB_MEMORY_LIMIT` — meaning and scaling
 
-When set, DuckDB applies `SET memory_limit='…'` on every governed instance
-(tenant engine, `/sql` sandbox, merge, rollup, and ephemeral parquet SQL used
-for COUNT DISTINCT / window filter). When **unset**, DuckDB defaults
-to roughly **80% of host RAM** per instance on the engine — always set this in
-containers. Ephemeral parquet SQL still SETs `128MB` when the engine limit is
-unset so a COUNT DISTINCT cannot inherit host RAM.
+When set, DuckDB applies `SET memory_limit='…'` on the tenant engine (2/3 of
+the budget) and on the single extra instance (1/3, or `PRISM_EPHEMERAL_DUCKDB_MEMORY`).
+When **unset**, DuckDB defaults to roughly **80% of host RAM** on the engine —
+always set this in containers. Extra instances still SET `128MB` so a COUNT
+DISTINCT or `/sql` sandbox cannot inherit host RAM.
 
 | Query shape | Memory growth |
 |---|---|
@@ -146,11 +153,11 @@ Backpressure: `429 Too Many Requests`, body `too many concurrent queries`,
 header `Retry-After: 1`. `GET /admin/queue` on the admin plane reports live
 in-flight, waiting, and cumulative shed counts — read it before changing caps.
 
-**Sizing rule — memory first, then CPU.** Each read sandbox honors
-`DUCKDB_MEMORY_LIMIT` independently, so the hard constraint is
+**Sizing rule — memory first, then CPU.** Extra DuckDB instances share one
+slot, so the hard constraint is
 
 ```
-SQL_API_MAX_INFLIGHT × DUCKDB_MEMORY_LIMIT + merge/ingest + Go heap < pod limit
+engine(2/3 × DUCKDB_MEMORY_LIMIT) + extra(1/3 × DUCKDB_MEMORY_LIMIT) + Go heap < ~90% of pod limit
 ```
 
 and only then **`SQL_API_MAX_INFLIGHT × DUCKDB_THREADS ≈ CPU cores`**.
@@ -181,7 +188,7 @@ an error.
 4. Compute per-instance DuckDB cap:
 
    ```
-   DUCKDB_MEMORY_LIMIT ≈ (M − H − GoHeap) / (MAX_INFLIGHT + active_ingest_engines)
+   DUCKDB_MEMORY_LIMIT ≈ 0.40 × M   # total DuckDB budget; store splits engine vs extra
    ```
 
 5. Keep **`M` > Σ soft caps + headroom** so DuckDB spills (engine) or returns
