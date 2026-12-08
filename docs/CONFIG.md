@@ -351,10 +351,20 @@ parser:
 ### `prometheus`
 
 Parses Prometheus text exposition into a fixed sample schema: `__name__`,
-`labels`, `timestamp_ms`, `value`. Pair with the `prometheus` input. No options.
+`labels`, `timestamp_ms`, `value`. Pair with the `prometheus` input.
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `keep` | string list | empty (keep all) | Exact `__name__` values to retain. Use this to bound kubelet/cAdvisor scrapes to the billing series. |
 
 ```yaml
 parser: { type: prometheus }
+# parser:
+#   type: prometheus
+#   options:
+#     keep:
+#       - container_cpu_usage_seconds_total
+#       - container_memory_working_set_bytes
 ```
 
 ### `logs`

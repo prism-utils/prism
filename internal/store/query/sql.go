@@ -614,7 +614,9 @@ const emptyLogsViewSQL = `SELECT ` +
 	`CAST(NULL AS VARCHAR) AS message, ` +
 	`CAST(NULL AS VARCHAR) AS format, ` +
 	`CAST(NULL AS VARCHAR) AS template, ` +
-	`CAST(NULL AS BIGINT) AS count ` +
+	`CAST(NULL AS BIGINT) AS count, ` +
+	`CAST(NULL AS VARCHAR) AS stream, ` +
+	`CAST(NULL AS VARCHAR) AS job ` +
 	`WHERE 1=0`
 
 // emptyAlertEventsViewSQL is the body of the sandbox `alert_events` view when a

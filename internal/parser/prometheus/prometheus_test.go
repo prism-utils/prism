@@ -157,6 +157,71 @@ func TestMergeLabels_QuotedCommaAndEscapes(t *testing.T) {
 	}
 }
 
+func TestParse_KeepDropsOtherMetrics(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	cfg := &Config{Keep: []string{
+		"container_cpu_usage_seconds_total",
+		"container_memory_working_set_bytes",
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	p, err := NewFactory().Create(cfg, component.Settings{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	pp := p.(*parser)
+	if err := pp.Start(context.Background(), obs.NewHostWithAllocator(nil, mem)); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	raw := data.RawBatch{Source: "cadvisor", Records: [][]byte{
+		[]byte(`container_cpu_usage_seconds_total{id="/",cpu="total"} 1.5`),
+		[]byte(`container_memory_working_set_bytes{id="/kubepods"} 4096`),
+		[]byte(`container_network_receive_bytes_total{id="/"} 99`),
+		[]byte(`go_goroutines 42`),
+		[]byte(`up 1`),
+	}}
+	rb, err := pp.Parse(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer rb.Release()
+	if rb.Len() != 2 {
+		t.Fatalf("rows = %d, want 2 kept cadvisor series (dropped the rest)", rb.Len())
+	}
+	names := rb.Record().Column(0).(*array.String)
+	if names.Value(0) != "container_cpu_usage_seconds_total" || names.Value(1) != "container_memory_working_set_bytes" {
+		t.Fatalf("kept names = %q, %q", names.Value(0), names.Value(1))
+	}
+}
+
+func TestParse_KeepEmptyKeepsAll(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p := newParser(t, mem)
+	raw := data.RawBatch{Source: "t", Records: [][]byte{
+		[]byte("go_goroutines 1"),
+		[]byte("up 1"),
+	}}
+	rb, err := p.Parse(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer rb.Release()
+	if rb.Len() != 2 {
+		t.Fatalf("rows = %d, want 2 when keep is empty", rb.Len())
+	}
+}
+
+func TestConfig_KeepRejectsEmptyName(t *testing.T) {
+	cfg := &Config{Keep: []string{"ok", ""}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("empty keep name must fail Validate")
+	}
+}
+
 func TestParse_MalformedErrors(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

@@ -170,25 +170,28 @@ func execSQL(t *testing.T, srv *httptest.Server, tenant, sqlText string) (int, s
 
 func execSQLWindow(t *testing.T, srv *httptest.Server, tenant, sqlText, start, end string) (int, sqlResponse) {
 	t.Helper()
+	code, out, body := execSQLWindowResult(srv, tenant, sqlText, start, end)
+	if code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", code, body)
+	}
+	return code, out
+}
+
+func execSQLWindowResult(srv *httptest.Server, tenant, sqlText, start, end string) (int, sqlResponse, []byte) {
 	payload, err := json.Marshal(map[string]string{
 		"sql":   sqlText,
 		"start": start,
 		"end":   end,
 	})
 	if err != nil {
-		t.Fatal(err)
+		return 0, sqlResponse{}, []byte(err.Error())
 	}
 	resp := postSQLNoHelper(srv.URL+"/"+tenant+"/sql", string(payload))
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
-	}
 	var out sqlResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("decode: %v body=%s", err, body)
-	}
-	return resp.StatusCode, out
+	_ = json.Unmarshal(body, &out)
+	return resp.StatusCode, out, body
 }
 
 func execSQLResult(srv *httptest.Server, tenant, sqlText string) (int, sqlResponse, error) {

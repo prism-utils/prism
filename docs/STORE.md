@@ -978,7 +978,10 @@ segments with `union_by_name=true` (variable per-format schemas; missing columns
 are NULL). Windows still sitting in the landing buffer are **not** part of it —
 they become visible once a refresh opens them into a tier (see "Refresh
 (searchable lag)"). The relation is present in every sandbox (empty — zero rows —
-when a tenant has no refreshed logs), is tenant-scoped like `metrics`, and is
+when a tenant has no refreshed logs, including a last-hour window that
+opens no files). That empty stub still declares `stream` and `job` as
+NULL VARCHAR so Grafana/Loki filters on those labels return HTTP 200 with
+zero rows instead of a Binder-Error 400. It is tenant-scoped like `metrics`, and is
 unaffected by `QUERY_HOT_ONLY` (logs have no hot/tier split). Every sandbox row
 also carries **`__prism_ts_ns`** (BIGINT nanoseconds): prefer a per-row column
 written at land/merge; otherwise stamp from the segment filename window id (same
