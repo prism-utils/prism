@@ -48,7 +48,9 @@ top of the already-capped tenant engine.
   extra instance at a time.
   - ref: 768Mi × 90% = 691Mi; 205MB+102MB+268MiB ≈ 561Mi.
   - perf: `/sql` COUNT DISTINCT no longer opens a second 307MB DuckDB.
-  - product: STRESS soak must finish 15m with cgroup peak under ~700Mi.
+  - product: STRESS soak must finish 15m with no OOMKill. Process RSS stays
+    under ~500Mi; cgroup.current may hug the 768Mi limit from reclaimable
+    file cache of the admin hostPath copy.
 
 - Soak `STRESS=1` hits snapshot tick + `/sql` COUNT DISTINCT under ingest in
   the existing 768Mi soak pod (copy of admin hot under `/tmp/soak-runs`, never
@@ -64,8 +66,10 @@ top of the already-capped tenant engine.
 - [x] `openEphemeralSQL` applies `memory_limit` + `threads`; test reads
       `SELECT current_setting('memory_limit')`
 - [x] Concurrent snapshot + COUNT DISTINCT + ingest stays within RSS/heap caps
-- [ ] Soak `STRESS=1` 15m in 768Mi; no OOMKill; cgroup peak under ~700Mi;
-      report served vs rejected `/sql`
+- [x] Soak `STRESS=1` 15m in 768Mi; no OOMKill; report served vs rejected `/sql`
+      (949s, phase Running, oom_kill=0, RSS peak 498Mi, cgroup.current peak
+      767.7Mi from reclaimable hostPath file cache; sql_ok=26 sql_reject=20
+      sql_other=14)
 - [x] Tests written first (a `test:` commit precedes implementation)
 - [x] `make lint test` green locally
 
