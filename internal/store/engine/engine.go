@@ -89,13 +89,15 @@ type Engine struct {
 	// exportGroup collapses overlapping hot snapshot exports for one tenant into
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
+	exporting   sync.Map // tenant → *atomic.Int32 in-flight snapshot callers
 
-	seriesMu       sync.Mutex
-	seriesByTenant map[string]*cachedSeries
+	seriesMu         sync.Mutex
+	seriesByTenant   map[string]*cachedSeries
+	seriesCountGroup singleflight.Group
 }
 
 type cachedSeries struct {
-	keys   map[string]struct{}
+	count  int64
 	loaded time.Time
 }
 

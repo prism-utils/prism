@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -91,6 +93,25 @@ func dropOverLimit(cfg *Config, logger *slog.Logger, ns, reason string, used, li
 	}
 }
 
+func spillToTemp(r io.Reader) (path string, n int64, err error) {
+	f, err := os.CreateTemp("", "ingest-*.bin")
+	if err != nil {
+		return "", 0, err
+	}
+	path = f.Name()
+	n, err = io.Copy(f, r)
+	closeErr := f.Close()
+	if err != nil {
+		_ = os.Remove(path)
+		return "", 0, err
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return "", 0, closeErr
+	}
+	return path, n, nil
+}
+
 // admitQuota applies metrics-only flood brakes. Logs and alert-events must not
 // call this. ok=false means 429 the whole window. land is the (possibly
 // series-filtered) body to insert; nil land with ok=true means use payload.
@@ -98,7 +119,41 @@ func admitQuota(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns string,
 	if !cfg.quotaEnabled() {
 		return true, nil
 	}
-	n := int64(len(payload))
+	path, err := writeQuotaTemp(payload)
+	if err != nil {
+		if logger != nil {
+			logger.Error("ingest series filter failed", "ns", ns, "err", err)
+		}
+		dropOverLimit(cfg, logger, ns, DropReasonSeries, 0, cfg.MaxSeriesPerTenant)
+		return false, nil
+	}
+	defer func() { _ = os.Remove(path) }()
+	return admitQuotaFile(cfg, eng, logger, ns, path, int64(len(payload)), isDuckDB)
+}
+
+func writeQuotaTemp(payload []byte) (string, error) {
+	f, err := os.CreateTemp("", "quota-*.parquet")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	_, err = f.Write(payload)
+	closeErr := f.Close()
+	if err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return "", closeErr
+	}
+	return path, nil
+}
+
+func admitQuotaFile(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns, path string, n int64, isDuckDB bool) (ok bool, land []byte) {
+	if !cfg.quotaEnabled() {
+		return true, nil
+	}
 	if cfg.MaxIngestBytesPerTenantPerMin > 0 {
 		if !cfg.rate().admit(ns, n, cfg.MaxIngestBytesPerTenantPerMin, cfg.now()) {
 			dropOverLimit(cfg, logger, ns, DropReasonBytes, n, cfg.MaxIngestBytesPerTenantPerMin)
@@ -108,7 +163,7 @@ func admitQuota(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns string,
 	if cfg.MaxSeriesPerTenant <= 0 || eng == nil || isDuckDB || n == 0 {
 		return true, nil
 	}
-	filtered, dropped, err := filterNewSeriesOverLimit(eng, ns, payload, cfg.MaxSeriesPerTenant)
+	filtered, dropped, err := filterNewSeriesOverLimit(eng, ns, path, cfg.MaxSeriesPerTenant)
 	if err != nil {
 		if logger != nil {
 			logger.Error("ingest series filter failed", "ns", ns, "err", err)
@@ -128,49 +183,54 @@ func admitQuota(cfg *Config, eng *engine.Engine, logger *slog.Logger, ns string,
 	return true, nil
 }
 
-func filterNewSeriesOverLimit(eng *engine.Engine, ns string, payload []byte, limit int64) (filtered []byte, dropped int, err error) {
-	window, err := eng.WindowSeriesKeys(payload)
+func filterNewSeriesOverLimit(eng *engine.Engine, ns, parquetPath string, limit int64) (filtered []byte, dropped int, err error) {
+	hot, err := eng.HotSeriesCount(ns)
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(window) == 0 {
-		return nil, 0, nil
-	}
-	cached, err := eng.CachedHotSeries(ns)
-	if err != nil {
-		return nil, 0, err
-	}
-	remaining := limit - int64(len(cached))
+	remaining := limit - hot
 	if remaining < 0 {
 		remaining = 0
 	}
-	keep := make(map[string]struct{}, len(window))
-	var newKept []string
-	for _, k := range window {
-		if _, ok := cached[k]; ok {
-			keep[k] = struct{}{}
-			continue
-		}
-		if remaining > 0 {
-			keep[k] = struct{}{}
-			newKept = append(newKept, k)
-			remaining--
-			continue
-		}
-		dropped++
+	windowN, err := eng.WindowDistinctCount(parquetPath)
+	if err != nil {
+		return nil, 0, err
 	}
-	if dropped == 0 {
-		eng.NoteSeries(ns, newKept)
+	if windowN == 0 {
 		return nil, 0, nil
 	}
-	if len(keep) == 0 {
+	// Window fits even if every series is new: skip EXCEPT against hot.
+	// Strict > (not >=) so a remaining==windowN cap still EXCEPT+Notes.
+	// Do not Note windowN here: that would inflate the TTL cache by the
+	// whole window on every under-cap ingest until remaining collapsed
+	// and EXCEPT ran per ingest.
+	if remaining > windowN {
+		return nil, 0, nil
+	}
+	newN, err := eng.WindowNewSeriesCount(ns, parquetPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	if newN == 0 {
+		return nil, 0, nil
+	}
+	if remaining >= newN {
+		eng.NoteSeriesCount(ns, newN)
+		return nil, 0, nil
+	}
+	existing := windowN - newN
+	dropped = int(newN - remaining)
+	if remaining == 0 && existing == 0 {
 		return nil, dropped, nil
 	}
-	out, err := eng.FilterParquetKeepSeries(payload, keep)
+	out, err := eng.FilterWindowPath(ns, parquetPath, remaining)
 	if err != nil {
 		return nil, dropped, err
 	}
-	eng.NoteSeries(ns, newKept)
+	if len(out) == 0 {
+		return nil, dropped, nil
+	}
+	eng.NoteSeriesCount(ns, remaining)
 	return out, dropped, nil
 }
 

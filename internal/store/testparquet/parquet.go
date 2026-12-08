@@ -347,6 +347,43 @@ func WriteWindow(t testing.TB, dir, name string, rows []Row) string {
 	return path
 }
 
+// WriteNDistinctSeries writes n distinct (__name__, labels) rows via range()
+// so heap tests can seed ~125k series without a giant VALUES clause.
+func WriteNDistinctSeries(t testing.TB, path string, n int) {
+	t.Helper()
+	if n <= 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	connector, err := duckdb.NewConnector("", nil)
+	if err != nil {
+		t.Fatalf("connector: %v", err)
+	}
+	defer func() { _ = connector.Close() }()
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+	tmp := path + ".tmp"
+	// Labels mimic kube cadvisor cardinality (job/pod/ns), not a 4-byte id.
+	//nolint:gosec // G201: test fixture SQL with controlled n and temp path.
+	q := fmt.Sprintf(`
+		COPY (
+			SELECT 'container_cpu_usage_seconds_total' AS "__name__",
+			       '{"job":"kubelet","pod":"p-' || lpad(i::VARCHAR, 8, '0') || '","ns":"user-fknjdouh-apps"}' AS labels,
+			       1.0 AS value,
+			       i AS timestamp_ms
+			FROM range(%d) t(i)
+		) TO '%s' (FORMAT parquet)
+	`, n, filepath.ToSlash(tmp))
+	if _, err := db.ExecContext(context.Background(), q); err != nil {
+		t.Fatalf("copy n series: %v", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+}
+
 // AlertEventRow is one alert_events parquet row (ruler firing/resolved transition).
 type AlertEventRow struct {
 	Ts             time.Time

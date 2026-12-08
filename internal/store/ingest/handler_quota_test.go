@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +207,150 @@ func TestIngestBytesRateDropsThenRefills(t *testing.T) {
 	}
 	if len(drop.reasons) != 1 || drop.reasons[0] != ingest.DropReasonBytes {
 		t.Fatalf("drop reasons = %v, want [bytes]", drop.reasons)
+	}
+}
+
+func heapInuseQuota() uint64 {
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapInuse
+}
+
+func TestIngestSeriesLimitHeapBoundedAt125k(t *testing.T) {
+	const nSeries = 125000
+	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour, MemoryLimit: "307MB"}, time.Now)
+	t.Cleanup(func() { _ = eng.Close() })
+	hot := filepath.Join(t.TempDir(), "hot.parquet")
+	testparquet.WriteNDistinctSeries(t, hot, nSeries)
+	f, err := os.Open(hot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(testTenant, f); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	got, err := eng.HotSeriesCount(testTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nSeries {
+		t.Fatalf("seeded %d series, HotSeriesCount=%d", nSeries, got)
+	}
+
+	cfg := &ingest.Config{
+		AllowedArtifacts:   []string{"metrics-raw"},
+		MaxBodyBytes:       1 << 20,
+		AuthMode:           ingest.AuthNone,
+		MaxSeriesPerTenant: 250000,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mux := http.NewServeMux()
+	mux.Handle(ingest.IngestRoutePattern(""), ingest.Handler(cfg, eng, logger))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	before := heapInuseQuota()
+	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"new"}`, Value: 1, TimestampMs: 1}})
+	defer closeResp(t, resp)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("small window under cap: want 204, got %d", resp.StatusCode)
+	}
+	after := heapInuseQuota()
+	delta := int64(after) - int64(before)
+	t.Logf("heap before=%d after=%d delta=%d", before, after, delta)
+	const maxDelta = 8 << 20
+	if delta > maxDelta {
+		t.Fatalf("series filter retained %d bytes of Go heap at %d hot series (bound %d)", delta, nSeries, maxDelta)
+	}
+}
+
+func TestIngestZeroLimitsHeapBoundedAt125k(t *testing.T) {
+	const nSeries = 125000
+	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour, MemoryLimit: "307MB"}, time.Now)
+	t.Cleanup(func() { _ = eng.Close() })
+	hot := filepath.Join(t.TempDir(), "hot.parquet")
+	testparquet.WriteNDistinctSeries(t, hot, nSeries)
+	f, err := os.Open(hot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(testTenant, f); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	cfg := &ingest.Config{
+		AllowedArtifacts: []string{"metrics-raw"},
+		MaxBodyBytes:     1 << 20,
+		AuthMode:         ingest.AuthNone,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mux := http.NewServeMux()
+	mux.Handle(ingest.IngestRoutePattern(""), ingest.Handler(cfg, eng, logger))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	before := heapInuseQuota()
+	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"new"}`, Value: 1, TimestampMs: 1}})
+	defer closeResp(t, resp)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("zero limits: want 204, got %d", resp.StatusCode)
+	}
+	after := heapInuseQuota()
+	delta := int64(after) - int64(before)
+	t.Logf("zero-limits heap before=%d after=%d delta=%d", before, after, delta)
+	const maxDelta = 8 << 20
+	if delta > maxDelta {
+		t.Fatalf("limits unset retained %d bytes of Go heap at %d hot series (bound %d)", delta, nSeries, maxDelta)
+	}
+}
+
+func TestIngestUnderCapSkipsExceptAgainstHot(t *testing.T) {
+	now := time.Now()
+	clock := func() time.Time { return now }
+	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour}, clock)
+	t.Cleanup(func() { _ = eng.Close() })
+	var logBuf strings.Builder
+	eng.SetLogger(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+	seed := filepath.Join(t.TempDir(), "seed.parquet")
+	testparquet.WriteNDistinctSeries(t, seed, 50)
+	f, err := os.Open(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(testTenant, f); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	cfg := &ingest.Config{
+		AllowedArtifacts:   []string{"metrics-raw"},
+		MaxBodyBytes:       1 << 20,
+		AuthMode:           ingest.AuthNone,
+		MaxSeriesPerTenant: 250000,
+	}
+	mux := http.NewServeMux()
+	mux.Handle(ingest.IngestRoutePattern(""), ingest.Handler(cfg, eng, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	for i := 0; i < 3; i++ {
+		resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"new"}`, Value: 1, TimestampMs: int64(i + 1)}})
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("ingest %d: want 204, got %d", i, resp.StatusCode)
+		}
+		_ = resp.Body.Close()
+	}
+	logs := logBuf.String()
+	if strings.Contains(logs, "hot series except") {
+		t.Fatalf("EXCEPT against hot ran under cap:\n%s", logs)
+	}
+	if n := strings.Count(logs, "hot series count refresh"); n != 1 {
+		t.Fatalf("COUNT DISTINCT refresh count = %d, want 1 (TTL cache, not per ingest):\n%s", n, logs)
 	}
 }
 
