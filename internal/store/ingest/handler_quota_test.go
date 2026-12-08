@@ -22,7 +22,7 @@ func (d *dropRec) RecordIngestDrop(reason string) {
 	d.reasons = append(d.reasons, reason)
 }
 
-func quotaServer(t *testing.T, cfg ingest.Config) (*httptest.Server, *engine.Engine, *dropRec) {
+func quotaServer(t *testing.T, cfg *ingest.Config) (*httptest.Server, *engine.Engine, *dropRec) {
 	t.Helper()
 	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour}, time.Now)
 	t.Cleanup(func() { _ = eng.Close() })
@@ -33,7 +33,7 @@ func quotaServer(t *testing.T, cfg ingest.Config) (*httptest.Server, *engine.Eng
 	cfg.Drop = drop
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	mux.Handle(ingest.IngestRoutePattern(""), ingest.Handler(&cfg, eng, logger))
+	mux.Handle(ingest.IngestRoutePattern(""), ingest.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv, eng, drop
@@ -56,7 +56,7 @@ func postWindow(t *testing.T, srv *httptest.Server, rows []testparquet.Row) *htt
 }
 
 func TestIngestSeriesLimitDropsSecondDistinctSeries(t *testing.T) {
-	srv, eng, drop := quotaServer(t, ingest.Config{MaxSeriesPerTenant: 1})
+	srv, eng, drop := quotaServer(t, &ingest.Config{MaxSeriesPerTenant: 1})
 
 	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}})
 	defer closeResp(t, resp)
@@ -78,7 +78,7 @@ func TestIngestSeriesLimitDropsSecondDistinctSeries(t *testing.T) {
 }
 
 func TestIngestSeriesLimitAllowsSameSeriesAgain(t *testing.T) {
-	srv, eng, drop := quotaServer(t, ingest.Config{MaxSeriesPerTenant: 1})
+	srv, eng, drop := quotaServer(t, &ingest.Config{MaxSeriesPerTenant: 1})
 	row := []testparquet.Row{{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1}}
 	resp := postWindow(t, srv, row)
 	defer closeResp(t, resp)
@@ -106,7 +106,7 @@ func TestIngestBytesLimitDropsAfterBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, eng, drop := quotaServer(t, ingest.Config{MaxIngestBytesPerTenant: int64(len(raw))})
+	srv, eng, drop := quotaServer(t, &ingest.Config{MaxIngestBytesPerTenant: int64(len(raw))})
 
 	req := newIngestReq(t, ingestURL(srv.URL, "", testTenant, "metrics-raw"), bytes.NewReader(raw))
 	resp := doIngestReq(t, req)
@@ -130,7 +130,7 @@ func TestIngestBytesLimitDropsAfterBudget(t *testing.T) {
 }
 
 func TestIngestQuotaDisabledZeroLimits(t *testing.T) {
-	srv, _, drop := quotaServer(t, ingest.Config{})
+	srv, _, drop := quotaServer(t, &ingest.Config{})
 	resp := postWindow(t, srv, []testparquet.Row{{Name: "up", Labels: "{}", Value: 1, TimestampMs: 0}})
 	defer closeResp(t, resp)
 	if resp.StatusCode != http.StatusNoContent {

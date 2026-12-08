@@ -78,6 +78,7 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 				writeIngestError(w, logger, ns, artifact, "ingest read failed", err)
 				return
 			}
+			//nolint:contextcheck // series peek uses engine's own DB context
 			if !admitQuota(cfg, eng, logger, ns, quotaPayload, isDuckDB) {
 				http.Error(w, "tenant ingest limit exceeded", http.StatusTooManyRequests)
 				return

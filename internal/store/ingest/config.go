@@ -1,7 +1,5 @@
 package ingest
 
-import "sync"
-
 // AuthMode selects how ingest requests are authenticated.
 type AuthMode string
 
@@ -27,7 +25,7 @@ type Config struct {
 	// process lifetime. 0 disables. Over limit → 429.
 	MaxIngestBytesPerTenant int64
 	Drop                    DropRecorder
-
-	quotaOnce  sync.Once
-	quotaBytes *byteTracker
+	// Bytes is process-lifetime accepted ingest bytes. Nil until limits
+	// are enabled; Handler and Flight allocate it once on the pointer.
+	Bytes *byteTracker
 }

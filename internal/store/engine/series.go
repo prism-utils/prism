@@ -18,6 +18,7 @@ func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
 	te.mu.RLock()
 	defer te.mu.RUnlock()
 	var n int64
+	//nolint:gosec // G201: hot table name is a package const.
 	q := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT DISTINCT "__name__", labels FROM %s)`, hotCurrentTable)
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
@@ -45,6 +46,7 @@ func (e *Engine) SeriesCountUnionWindow(tenant string, parquet []byte) (int64, e
 	te.mu.RLock()
 	defer te.mu.RUnlock()
 	var n int64
+	//nolint:gosec // G201: hot table name is a package const; parquet path is server-controlled.
 	q := fmt.Sprintf(`
 		SELECT COUNT(*) FROM (
 			SELECT DISTINCT "__name__", labels FROM %s
@@ -67,6 +69,7 @@ func countParquetSeriesFile(path string) (int64, error) {
 	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
 	var n int64
+	//nolint:gosec // G201: parquet path is a server-owned temp file.
 	q := fmt.Sprintf(`SELECT COUNT(*) FROM (SELECT DISTINCT "__name__", labels FROM read_parquet('%s'))`, escapePath(path))
 	err = db.QueryRowContext(context.Background(), q).Scan(&n)
 	return n, err

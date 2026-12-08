@@ -51,10 +51,10 @@ func (c *Config) tracker() *byteTracker {
 	if c == nil {
 		return nil
 	}
-	c.quotaOnce.Do(func() {
-		c.quotaBytes = &byteTracker{used: make(map[string]int64)}
-	})
-	return c.quotaBytes
+	if c.Bytes == nil {
+		c.Bytes = &byteTracker{used: make(map[string]int64)}
+	}
+	return c.Bytes
 }
 
 func (c *Config) quotaEnabled() bool {
