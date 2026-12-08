@@ -1,6 +1,6 @@
 # Spec: empty logs view includes stream (and metric keep)
 
-Status: READY
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/grafana-canary-parquet-519c`
 - **Owner phase:** developer
@@ -51,7 +51,7 @@ keep-list so kubelet scrapes can be bounded when re-enabled.
 - [x] Prometheus parser `keep` retains only listed `__name__` values
 - [x] Empty `keep` still parses every sample
 - [x] Tests written first (a `test:` commit precedes implementation)
-- [ ] `make lint test` green locally
+- [x] `make lint test` green locally
 
 ## 6. Mandatory review gates
 
