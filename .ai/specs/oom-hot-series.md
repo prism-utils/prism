@@ -34,6 +34,14 @@ v1.0.31 OOM-killed the admin `prism-cache` writer (768Mi cgroup, GOMEMLIMIT 268M
   - ref: DuckDB `EXCEPT` + `LIMIT` over parquet + `hot_current`.
   - perf: SQL IN-list of keep keys is another unbounded string explosion.
   - product: same mixed-window contract as handler_quota_test.go.
+- Skip `EXCEPT` against `hot_current` when `remaining >= WindowDistinctCount` (parquet-only). Under the admin cap (~125k of 250k) every o11y window fits even if every series is new.
+  - ref: DuckDB `EXCEPT` still scans the full hot table; that is the RSS gap beyond the Go heap.
+  - perf: COUNT DISTINCT of the parquet window is small; EXCEPT against 4.1G `hot_current` is not.
+  - product: mixed-window 429 path still EXCEPT+filter when remaining < windowN.
+- Singleflight the COUNT DISTINCT refresh (TTL 30s). Log `hot series count refresh` with duration. Never per ingest, never overlapping itself.
+  - ref: `golang.org/x/sync/singleflight` already used for snapshot export.
+  - perf: concurrent ingest+snapshot must not run two full-hot COUNT scans inside the 307MB DuckDB budget.
+  - product: cache may overestimate for up to TTL via `NoteSeriesCount`; that is conservative.
 
 ## 5. Acceptance checklist  (developer checks these off)
 
@@ -44,6 +52,8 @@ v1.0.31 OOM-killed the admin `prism-cache` writer (768Mi cgroup, GOMEMLIMIT 268M
 - [x] Regression test or benchmark asserts bounded Go heap at ~125k hot series
 - [x] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
 - [x] `make lint test` green locally (+ `make full-tests` if I/O/encoding/wiring touched)
+- [x] Under-cap ingest does not log `hot series except`; COUNT DISTINCT refresh is once per TTL (singleflight)
+- [ ] 768Mi cgroup soak vs admin hot copy: 1.0.30 / 1.0.31+limits / #199+limits; #199 peak RSS within ~10% of 1.0.30, no upward trend
 
 ## 6. Mandatory review gates  (reviewer owns — unchecks with a reason on failure)
 

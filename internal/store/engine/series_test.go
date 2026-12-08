@@ -2,8 +2,11 @@ package engine_test
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +36,53 @@ func TestHotSeriesCountDistinctNotRows(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("HotSeriesCount = %d, want 2", n)
+	}
+}
+
+func TestHotSeriesCountSingleflightDoesNotOverlap(t *testing.T) {
+	now := time.Now()
+	clock := func() time.Time { return now }
+	eng := engine.New(engine.Config{DataDir: t.TempDir(), HotWindow: time.Hour}, clock)
+	t.Cleanup(func() { _ = eng.Close() })
+	var logBuf strings.Builder
+	eng.SetLogger(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	tenant := "user-6f3a9c2b-apps"
+	path := testparquet.WriteWindow(t, t.TempDir(), "w.parquet", []testparquet.Row{
+		{Name: "up", Labels: `{"job":"a"}`, Value: 1, TimestampMs: 1},
+	})
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(tenant, f); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	if _, err := eng.HotSeriesCount(tenant); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Second)
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := eng.HotSeriesCount(tenant)
+			errCh <- err
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	logs := logBuf.String()
+	if n := strings.Count(logs, "hot series count refresh"); n != 2 {
+		t.Fatalf("refresh count = %d, want 2 (seed + one shared after TTL):\n%s", n, logs)
 	}
 }
 

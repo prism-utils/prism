@@ -90,8 +90,9 @@ type Engine struct {
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
 
-	seriesMu       sync.Mutex
-	seriesByTenant map[string]*cachedSeries
+	seriesMu         sync.Mutex
+	seriesByTenant   map[string]*cachedSeries
+	seriesCountGroup singleflight.Group
 }
 
 type cachedSeries struct {

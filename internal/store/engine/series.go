@@ -18,26 +18,42 @@ func seriesKey(name, labels string) string {
 
 // HotSeriesCount returns distinct (__name__, labels) pairs in hot_current.
 // The COUNT DISTINCT is cached per tenant (TTL or flush); it never retains
-// the key set on the Go heap.
+// the key set on the Go heap. Concurrent callers share one refresh
+// (singleflight); a cache hit does not query DuckDB.
 func (e *Engine) HotSeriesCount(tenant string) (int64, error) {
-	e.seriesMu.Lock()
-	cached := e.seriesByTenant[tenant]
-	fresh := cached != nil && e.clock().Sub(cached.loaded) < seriesCacheTTL
-	if fresh {
-		n := cached.count
-		e.seriesMu.Unlock()
+	if n, ok := e.cachedSeriesCount(tenant); ok {
 		return n, nil
 	}
-	e.seriesMu.Unlock()
-
-	n, err := e.hotSeriesCountUncached(tenant)
+	v, err, _ := e.seriesCountGroup.Do(tenant, func() (any, error) {
+		if n, ok := e.cachedSeriesCount(tenant); ok {
+			return n, nil
+		}
+		start := e.clock()
+		n, err := e.hotSeriesCountUncached(tenant)
+		if err != nil {
+			return int64(0), err
+		}
+		e.seriesMu.Lock()
+		e.seriesByTenant[tenant] = &cachedSeries{count: n, loaded: e.clock()}
+		e.seriesMu.Unlock()
+		e.log.Info("hot series count refresh",
+			"ns", tenant, "count", n, "duration_ms", e.clock().Sub(start).Milliseconds())
+		return n, nil
+	})
 	if err != nil {
 		return 0, err
 	}
+	return v.(int64), nil
+}
+
+func (e *Engine) cachedSeriesCount(tenant string) (int64, bool) {
 	e.seriesMu.Lock()
-	e.seriesByTenant[tenant] = &cachedSeries{count: n, loaded: e.clock()}
-	e.seriesMu.Unlock()
-	return n, nil
+	defer e.seriesMu.Unlock()
+	cached := e.seriesByTenant[tenant]
+	if cached != nil && e.clock().Sub(cached.loaded) < seriesCacheTTL {
+		return cached.count, true
+	}
+	return 0, false
 }
 
 // NoteSeriesCount adds n newly admitted series to the cached count.
@@ -110,11 +126,17 @@ func (e *Engine) WindowNewSeriesCount(tenant, parquetPath string) (int64, error)
 			EXCEPT
 			SELECT DISTINCT "__name__", labels FROM %s
 		)`, escapePath(parquetPath), hotCurrentTable)
+	start := e.clock()
 	err = te.db.QueryRowContext(context.Background(), q).Scan(&n)
 	if tableMissing(errString(err)) {
 		return countDistinctParquet(parquetPath)
 	}
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	e.log.Info("hot series except",
+		"ns", tenant, "new", n, "duration_ms", e.clock().Sub(start).Milliseconds())
+	return n, nil
 }
 
 // WindowDistinctCount is COUNT DISTINCT (__name__, labels) in a parquet file.

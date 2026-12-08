@@ -192,6 +192,18 @@ func filterNewSeriesOverLimit(eng *engine.Engine, ns, parquetPath string, limit 
 	if remaining < 0 {
 		remaining = 0
 	}
+	windowN, err := eng.WindowDistinctCount(parquetPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	if windowN == 0 {
+		return nil, 0, nil
+	}
+	// Window fits even if every series is new: skip EXCEPT against hot.
+	if remaining >= windowN {
+		eng.NoteSeriesCount(ns, windowN)
+		return nil, 0, nil
+	}
 	newN, err := eng.WindowNewSeriesCount(ns, parquetPath)
 	if err != nil {
 		return nil, 0, err
@@ -202,10 +214,6 @@ func filterNewSeriesOverLimit(eng *engine.Engine, ns, parquetPath string, limit 
 	if remaining >= newN {
 		eng.NoteSeriesCount(ns, newN)
 		return nil, 0, nil
-	}
-	windowN, err := eng.WindowDistinctCount(parquetPath)
-	if err != nil {
-		return nil, 0, err
 	}
 	existing := windowN - newN
 	dropped = int(newN - remaining)
