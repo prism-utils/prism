@@ -92,6 +92,48 @@ func TestSQLLogsEmptyTenantReturnsZeroRows(t *testing.T) {
 	}
 }
 
+// grafanaLogsVolumeSQL is the prism-logs-overview "Log volume over time" body
+// (homelab-apps#1019): empty last-hour catalogs must not Binder-Error on stream.
+const grafanaLogsVolumeSQL = `SELECT epoch_ms(date_trunc('minute', proxy_ts)) AS time, CAST(count(*) AS DOUBLE) AS logs FROM logs_raw WHERE message IS NOT NULL AND coalesce(format, '') ~ ('^(?:.*)$') AND coalesce(stream, '') ~ ('^(?:.*)$') GROUP BY 1 ORDER BY 1`
+
+func TestSQLLogsRawEmptyTenantGrafanaStreamFilterOK(t *testing.T) {
+	dataDir, eng := newLogsSQLFixture(t)
+	if err := os.MkdirAll(filepath.Join(dataDir, tenantLogs), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	srv := testSQLServer(t, dataDir, nil, eng)
+	code, out, err := execSQLResult(srv, tenantLogs, grafanaLogsVolumeSQL)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 on empty logs_raw stream filter: %v", code, err)
+	}
+	if len(out.Rows) != 0 {
+		t.Fatalf("rows = %v, want empty", out.Rows)
+	}
+}
+
+func TestSQLLogsRawEmptyGrafanaWindowCoalesceStreamOK(t *testing.T) {
+	query.InvalidateLogsMetaCache("")
+	dataDir, eng := newLogsSQLFixture(t)
+	dir := filepath.Join(dataDir, tenantLogs, "logs", "logs-raw", "tiers", "L0")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	testparquet.WriteLogsRawFile(t, filepath.Join(dir, layout.SegmentName(now.Add(-48*time.Hour))), []testparquet.LogRow{
+		{Message: "old", Format: "none"},
+	})
+	srv := testSQLServer(t, dataDir, nil, eng)
+	start := now.Add(-time.Hour).Format(time.RFC3339)
+	end := now.Add(time.Minute).Format(time.RFC3339)
+	code, out, body := execSQLWindowResult(srv, tenantLogs, grafanaLogsVolumeSQL, start, end)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 on empty last-hour logs_raw (got %s)", code, body)
+	}
+	if len(out.Rows) != 0 {
+		t.Fatalf("rows = %v, want empty last-hour volume", out.Rows)
+	}
+}
+
 // TestSQLLogsUnionByName proves files with different schemas (summary vs raw)
 // unify into one `logs` relation instead of erroring on mismatched columns.
 func TestSQLLogsUnionByName(t *testing.T) {

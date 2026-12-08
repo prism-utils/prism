@@ -459,6 +459,13 @@ func TestLokiEmptyTenantEmptySuccess(t *testing.T) {
 	if streams := lokiStreams(t, env); len(streams) != 0 {
 		t.Fatalf("streams = %+v, want empty", streams)
 	}
+	status, env = lokiGet(t, lokiRangeURL(srv.URL, lokiTenant, `{job="prism", format=~".*", stream=~".*"}`))
+	if status != http.StatusOK || env.Status != "success" {
+		t.Fatalf("raw-logs matcher status=%d env=%+v", status, env)
+	}
+	if streams := lokiStreams(t, env); len(streams) != 0 {
+		t.Fatalf("raw-logs matcher streams = %+v, want empty", streams)
+	}
 	if !strings.Contains(string(env.Data), `"result":[]`) {
 		t.Fatalf("empty result must serialize as [], got %s", env.Data)
 	}

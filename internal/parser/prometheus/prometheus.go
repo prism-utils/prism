@@ -43,8 +43,11 @@ var schema = arrow.NewSchema([]arrow.Field{
 	{Name: ColTimestamp, Type: arrow.PrimitiveTypes.Int64},
 }, nil)
 
-// Config configures the prometheus parser (no options).
-type Config struct{}
+// Config configures the prometheus parser.
+type Config struct {
+	// Keep, when non-empty, is the exact metric names retained. Empty keeps every sample.
+	Keep []string `json:"keep,omitempty"`
+}
 
 // Validate implements component.Config.
 func (*Config) Validate() error { return nil }
