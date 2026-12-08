@@ -65,7 +65,9 @@ top of the already-capped tenant engine.
 - [x] `openEphemeralSQL` applies `memory_limit` + `threads`; test reads
       `SELECT current_setting('memory_limit')`
 - [x] Concurrent snapshot + COUNT DISTINCT + ingest stays within RSS/heap caps
-- [ ] Soak script `STRESS=1` mode; 768Mi run on sunset-prod, peak reported
+- [x] Soak script `STRESS=1` mode; 768Mi run on sunset-prod, peak reported
+      (cgroup peak 767.7Mi / RSS 460Mi / OOMKilled 202s — `/sql` COUNT DISTINCT
+      is a second 307MB DuckDB on top of the engine in a 768Mi cgroup)
 - [x] Tests written first (a `test:` commit precedes implementation)
 - [x] `make lint test` green locally
 

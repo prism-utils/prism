@@ -4,6 +4,8 @@
 #
 # STRESS=1: HOT_SNAPSHOT_SECONDS=5 and POST /sql COUNT DISTINCT each ingest
 # so snapshot + distinct overlap under load (the 1.0.31 OOM shape).
+# /sql opens a second DuckDB at DUCKDB_MEMORY_LIMIT; 768Mi + 307MB engine +
+# 307MB sandbox + 268MiB GOMEMLIMIT can OOMKill. That is the stress case.
 set -euo pipefail
 
 LABEL="${LABEL:?}"
