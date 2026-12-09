@@ -650,6 +650,9 @@ func duckdbSettingsInit(threads int, memLimit string) func(driver.ExecerContext)
 		if _, err := exec.ExecContext(ctx, q, nil); err != nil {
 			return fmt.Errorf("engine: set temp_directory: %w", err)
 		}
+		if _, err := exec.ExecContext(ctx, "SET preserve_insertion_order=false", nil); err != nil {
+			return fmt.Errorf("engine: set preserve_insertion_order: %w", err)
+		}
 		if threads > 0 {
 			q := fmt.Sprintf("SET threads=%d", threads)
 			if _, err := exec.ExecContext(ctx, q, nil); err != nil {
