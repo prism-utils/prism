@@ -3,12 +3,28 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestOpenTenant_setsTempDirectoryUnderOSTempDirWhenCapsUnset(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	te, err := openTenant(dir, testTenant, Config{DataDir: dir})
+	require.NoError(t, err)
+	t.Cleanup(func() { closeTenantDB(te) })
+
+	var got string
+	err = te.db.QueryRowContext(context.Background(), "SELECT current_setting('temp_directory')").Scan(&got)
+	require.NoError(t, err)
+	want := filepath.Join(filepath.Clean(os.TempDir()), "duckdb-engine")
+	require.Equal(t, want, filepath.Clean(got), "caps unset must still SET temp_directory under TMPDIR")
+}
 
 func TestOpenTenant_unsetThreadsPreservesDefault(t *testing.T) {
 	t.Parallel()

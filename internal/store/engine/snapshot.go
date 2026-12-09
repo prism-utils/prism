@@ -91,7 +91,7 @@ func (e *Engine) exportHotSnapshot(tenant string) error {
 	if err := os.MkdirAll(hotDir, 0o750); err != nil {
 		return err
 	}
-	selectSQL := fmt.Sprintf("SELECT * FROM %s ORDER BY ts", hotCurrentTable)
+	selectSQL := hotSnapshotSelectSQL()
 	snap := te.snap
 	if b := exportBarrier; b != nil {
 		b()
@@ -117,6 +117,10 @@ func (e *Engine) exportHotSnapshot(tenant string) error {
 		_ = os.Remove(filepath.Join(hotDir, hotSnapshotDuckDB+".wal"))
 	}
 	return nil
+}
+
+func hotSnapshotSelectSQL() string {
+	return fmt.Sprintf("SELECT * FROM %s ORDER BY ts", hotCurrentTable)
 }
 
 func (e *Engine) importLegacyMetricsRaw(tenant string) error {

@@ -559,6 +559,25 @@ type sandboxLimits struct {
 }
 
 func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {
+	if err := applySandboxLoad(ctx, conn, limits); err != nil {
+		return err
+	}
+	quoted := make([]string, 0, 2)
+	quoted = append(quoted, quoteSQLPath(tenantRoot))
+	if layout.ColdEnabled(limits.ColdDir) {
+		coldTenant := layout.TenantDir(limits.ColdDir, filepath.Base(tenantRoot))
+		if st, err := os.Stat(coldTenant); err == nil && st.IsDir() {
+			quoted = append(quoted, quoteSQLPath(coldTenant))
+		}
+	}
+	dirSet := fmt.Sprintf("SET allowed_directories=[%s]", strings.Join(quoted, ", "))
+	if _, err := conn.ExecContext(ctx, dirSet); err != nil {
+		return fmt.Errorf("query: sandbox allowed_directories: %w", err)
+	}
+	return nil
+}
+
+func applySandboxLoad(ctx context.Context, conn *sql.Conn, limits sandboxLimits) error {
 	var steps []string
 	if limits.Threads > 0 {
 		steps = append(steps, fmt.Sprintf("SET threads=%d", limits.Threads))
@@ -574,18 +593,6 @@ func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot strin
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("query: sandbox bootstrap: %w", err)
 		}
-	}
-	quoted := make([]string, 0, 2)
-	quoted = append(quoted, quoteSQLPath(tenantRoot))
-	if layout.ColdEnabled(limits.ColdDir) {
-		coldTenant := layout.TenantDir(limits.ColdDir, filepath.Base(tenantRoot))
-		if st, err := os.Stat(coldTenant); err == nil && st.IsDir() {
-			quoted = append(quoted, quoteSQLPath(coldTenant))
-		}
-	}
-	dirSet := fmt.Sprintf("SET allowed_directories=[%s]", strings.Join(quoted, ", "))
-	if _, err := conn.ExecContext(ctx, dirSet); err != nil {
-		return fmt.Errorf("query: sandbox allowed_directories: %w", err)
 	}
 	return nil
 }
