@@ -340,3 +340,82 @@ func TestOverlappingSnapshotsStillSingleExport(t *testing.T) {
 		t.Fatalf("final snapshot missing: %v", err)
 	}
 }
+
+func TestExportHotSnapshotIfStaleSkipsWithinReuseWindow(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	clk := start
+	e := New(Config{
+		DataDir:          t.TempDir(),
+		HotWindow:        time.Hour,
+		HotSnapshotReuse: 15 * time.Second,
+	}, func() time.Time { return clk })
+	t.Cleanup(func() { _ = e.Close() })
+	ingestOneWindow(t, e, testTenant)
+
+	var runs atomic.Int32
+	t.Cleanup(func() { exportBarrier = nil })
+	exportBarrier = func() { runs.Add(1) }
+
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("first IfStale: %v", err)
+	}
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("second IfStale: %v", err)
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("want 1 COPY inside reuse window, got %d", got)
+	}
+}
+
+func TestExportHotSnapshotIfStaleReexportsAfterReuseWindow(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	clk := start
+	e := New(Config{
+		DataDir:          t.TempDir(),
+		HotWindow:        time.Hour,
+		HotSnapshotReuse: 15 * time.Second,
+	}, func() time.Time { return clk })
+	t.Cleanup(func() { _ = e.Close() })
+	ingestOneWindow(t, e, testTenant)
+
+	var runs atomic.Int32
+	t.Cleanup(func() { exportBarrier = nil })
+	exportBarrier = func() { runs.Add(1) }
+
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("first IfStale: %v", err)
+	}
+	clk = start.Add(15 * time.Second)
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("IfStale after reuse window: %v", err)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("want 2 COPY after reuse elapsed, got %d", got)
+	}
+}
+
+func TestExportHotSnapshotForceIgnoresReuseWindow(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	clk := start
+	e := New(Config{
+		DataDir:          t.TempDir(),
+		HotWindow:        time.Hour,
+		HotSnapshotReuse: 15 * time.Second,
+	}, func() time.Time { return clk })
+	t.Cleanup(func() { _ = e.Close() })
+	ingestOneWindow(t, e, testTenant)
+
+	var runs atomic.Int32
+	t.Cleanup(func() { exportBarrier = nil })
+	exportBarrier = func() { runs.Add(1) }
+
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("IfStale: %v", err)
+	}
+	if err := e.ExportHotSnapshot(testTenant); err != nil {
+		t.Fatalf("force export: %v", err)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("want force COPY inside reuse window, got %d", got)
+	}
+}
