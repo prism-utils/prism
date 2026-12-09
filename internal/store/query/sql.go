@@ -559,21 +559,8 @@ type sandboxLimits struct {
 }
 
 func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {
-	var steps []string
-	if limits.Threads > 0 {
-		steps = append(steps, fmt.Sprintf("SET threads=%d", limits.Threads))
-	}
-	if limits.MemoryLimit != "" {
-		steps = append(steps, fmt.Sprintf("SET memory_limit='%s'", escapeSQLLiteral(limits.MemoryLimit)))
-	}
-	steps = append(steps,
-		"SET max_temp_directory_size='0B'",
-		"LOAD parquet",
-	)
-	for _, q := range steps {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("query: sandbox bootstrap: %w", err)
-		}
+	if err := applySandboxLoad(ctx, conn, limits); err != nil {
+		return err
 	}
 	quoted := make([]string, 0, 2)
 	quoted = append(quoted, quoteSQLPath(tenantRoot))
@@ -586,6 +573,32 @@ func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot strin
 	dirSet := fmt.Sprintf("SET allowed_directories=[%s]", strings.Join(quoted, ", "))
 	if _, err := conn.ExecContext(ctx, dirSet); err != nil {
 		return fmt.Errorf("query: sandbox allowed_directories: %w", err)
+	}
+	return nil
+}
+
+func applySandboxLoad(ctx context.Context, conn *sql.Conn, limits sandboxLimits) error {
+	var steps []string
+	if limits.Threads > 0 {
+		steps = append(steps, fmt.Sprintf("SET threads=%d", limits.Threads))
+	}
+	if limits.MemoryLimit != "" {
+		steps = append(steps, fmt.Sprintf("SET memory_limit='%s'", escapeSQLLiteral(limits.MemoryLimit)))
+	}
+	tmp := os.TempDir()
+	if tmp == "" {
+		tmp = "/tmp"
+	}
+	steps = append(steps,
+		fmt.Sprintf("SET temp_directory='%s'", escapeSQLLiteral(filepath.Join(tmp, "duckdb-sql"))),
+		"SET preserve_insertion_order=false",
+		"SET max_temp_directory_size='0B'",
+		"LOAD parquet",
+	)
+	for _, q := range steps {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("query: sandbox bootstrap: %w", err)
+		}
 	}
 	return nil
 }

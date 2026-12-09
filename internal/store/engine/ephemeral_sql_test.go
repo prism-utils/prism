@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -15,6 +16,19 @@ import (
 	"github.com/prism-utils/prism/internal/store/testparquet"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOpenEphemeralSQL_setsTempDirectoryUnderOSTempDir(t *testing.T) {
+	t.Parallel()
+	db, closer, err := openEphemeralSQL("", 0)
+	require.NoError(t, err)
+	t.Cleanup(closer)
+
+	var got string
+	err = db.QueryRowContext(context.Background(), "SELECT current_setting('temp_directory')").Scan(&got)
+	require.NoError(t, err)
+	want := filepath.Join(filepath.Clean(os.TempDir()), "duckdb-engine")
+	require.Equal(t, want, filepath.Clean(got))
+}
 
 func TestOpenEphemeralSQL_appliesConfiguredMemoryLimitAndThreads(t *testing.T) {
 	t.Parallel()

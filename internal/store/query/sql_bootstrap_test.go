@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,6 +81,72 @@ func TestApplySandboxBootstrap_setsAllowedDirectories(t *testing.T) {
 	dirText := fmt.Sprint(dirs)
 	if !strings.Contains(dirText, absRoot) {
 		t.Fatalf("allowed_directories=%q want %q", dirText, absRoot)
+	}
+}
+
+func TestApplySandboxLoad_setsTempDirectoryUnderOSTempDir(t *testing.T) {
+	t.Parallel()
+	connector, err := duckdb.NewConnector(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(connector)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = db.Close()
+		_ = connector.Close()
+	})
+
+	if err := applySandboxLoad(context.Background(), conn, sandboxLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := conn.QueryRowContext(context.Background(), "SELECT current_setting('temp_directory')").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(filepath.Clean(os.TempDir()), "duckdb-sql")
+	if filepath.Clean(got) != want {
+		t.Fatalf("temp_directory=%q want %q", got, want)
+	}
+	var order string
+	if err := conn.QueryRowContext(context.Background(), "SELECT current_setting('preserve_insertion_order')").Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(order, "false") {
+		t.Fatalf("preserve_insertion_order=%q want false", order)
+	}
+}
+
+func TestApplySandboxLoad_keepsMaxTempDirectorySizeZero(t *testing.T) {
+	t.Parallel()
+	connector, err := duckdb.NewConnector(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(connector)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = db.Close()
+		_ = connector.Close()
+	})
+
+	if err := applySandboxLoad(context.Background(), conn, sandboxLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	var size string
+	if err := conn.QueryRowContext(context.Background(), "SELECT current_setting('max_temp_directory_size')").Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(size), "0") {
+		t.Fatalf("max_temp_directory_size=%q want 0B", size)
 	}
 }
 

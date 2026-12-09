@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -51,6 +52,66 @@ func TestHotSnapshotDuckDBExportAtomicNoWAL(t *testing.T) {
 	n := countAttachedMetrics(t, snap)
 	if n != 1 {
 		t.Fatalf("duckdb hot rows=%d, want 1", n)
+	}
+}
+
+func TestHotSnapshotSelectSQLQualifiesEngineCatalog(t *testing.T) {
+	got := hotSnapshotSelectSQL()
+	want := "SELECT * FROM engine." + hotCurrentTable + " ORDER BY ts"
+	if got != want {
+		t.Fatalf("snapshot SELECT %q want %q so ATTACH cannot rebind hot_current", got, want)
+	}
+}
+
+func TestHotSnapshotDuckDBExportQualifiesHotCurrentForAttach(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	clk := start
+	e := New(Config{
+		DataDir:              t.TempDir(),
+		HotWindow:            time.Hour,
+		HotSegmentFormat:     segformat.DuckDB,
+		DuckDBStorageVersion: segformat.DefaultStorageVersion,
+	}, func() time.Time { return clk })
+	t.Cleanup(func() { _ = e.Close() })
+
+	dir := t.TempDir()
+	path := testparquet.WriteWindow(t, dir, "w.parquet", []testparquet.Row{
+		{Name: "up", Labels: "{}", Value: 1, TimestampMs: 42},
+	})
+	if _, err := e.Ingest(testTenant, readFile(t, path)); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	te, err := e.open(testTenant)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	decoy := filepath.Join(t.TempDir(), "decoy.duckdb")
+	ctx := context.Background()
+	attach := fmt.Sprintf(
+		"ATTACH '%s' AS decoy (STORAGE_VERSION '%s')",
+		filepath.ToSlash(decoy), segformat.DefaultStorageVersion,
+	)
+	if _, err := te.snap.ExecContext(ctx, attach); err != nil {
+		t.Fatalf("attach decoy: %v", err)
+	}
+	createDecoy := `
+		CREATE TABLE decoy.hot_current AS
+		SELECT 'decoy' AS "__name__", '{}' AS labels, 999::DOUBLE AS value,
+		       0::BIGINT AS timestamp_ms, TIMESTAMP '1999-01-01' AS ts
+	`
+	if _, err := te.snap.ExecContext(ctx, createDecoy); err != nil {
+		t.Fatalf("create decoy hot_current: %v", err)
+	}
+
+	if err := e.ExportHotSnapshot(testTenant); err != nil {
+		t.Fatalf("export with attached decoy hot_current: %v", err)
+	}
+
+	snap := filepath.Join(e.cfg.DataDir, testTenant, "hot", "current.duckdb")
+	name, value := attachedMetricsNameValue(t, snap)
+	if name != "up" || value != 1 {
+		t.Fatalf("snapshot name=%q value=%v, want live engine.hot_current not decoy", name, value)
 	}
 }
 
@@ -166,4 +227,28 @@ func countAttachedMetrics(t *testing.T, path string) int {
 		t.Fatalf("count: %v", err)
 	}
 	return n
+}
+
+func attachedMetricsNameValue(t *testing.T, path string) (string, float64) {
+	t.Helper()
+	connector, err := duckdb.NewConnector("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connector.Close() }()
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	alias := "chk"
+	attach := "ATTACH '" + filepath.ToSlash(path) + "' AS " + alias + " (READ_ONLY)"
+	if _, err := db.ExecContext(ctx, attach); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	var name string
+	var value float64
+	q := `SELECT "__name__", value FROM ` + alias + "." + segformat.MetricsTable + " LIMIT 1"
+	if err := db.QueryRowContext(ctx, q).Scan(&name, &value); err != nil {
+		t.Fatalf("row: %v", err)
+	}
+	return name, value
 }
