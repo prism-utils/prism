@@ -43,6 +43,32 @@ func (e *Engine) ExportHotSnapshot(tenant string) error {
 	return err
 }
 
+// ExportHotSnapshotIfStale is the query-path export: it is a no-op when this
+// process already wrote a snapshot for tenant within HotSnapshotReuse. The
+// ticker still calls ExportHotSnapshot so the published file keeps moving.
+func (e *Engine) ExportHotSnapshotIfStale(tenant string) error {
+	if e.snapshotFresh(tenant) {
+		return nil
+	}
+	return e.ExportHotSnapshot(tenant)
+}
+
+func (e *Engine) snapshotFresh(tenant string) bool {
+	if e.cfg.HotSnapshotReuse <= 0 {
+		return false
+	}
+	v, ok := e.lastHotExport.Load(tenant)
+	if !ok {
+		return false
+	}
+	last, ok := v.(time.Time)
+	if !ok {
+		return false
+	}
+	age := e.clock().Sub(last)
+	return age >= 0 && age < e.cfg.HotSnapshotReuse
+}
+
 func (e *Engine) beginExport(tenant string) {
 	v, _ := e.exporting.LoadOrStore(tenant, &atomic.Int32{})
 	v.(*atomic.Int32).Add(1)
@@ -116,6 +142,7 @@ func (e *Engine) exportHotSnapshot(tenant string) error {
 		_ = os.Remove(filepath.Join(hotDir, hotSnapshotDuckDB))
 		_ = os.Remove(filepath.Join(hotDir, hotSnapshotDuckDB+".wal"))
 	}
+	e.lastHotExport.Store(tenant, e.clock())
 	return nil
 }
 

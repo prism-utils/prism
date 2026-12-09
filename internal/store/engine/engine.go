@@ -70,6 +70,9 @@ type Config struct {
 	HotSegmentFormat     segformat.Format // parquet (default) or duckdb
 	MergeSegmentFormat   segformat.Format // parquet (default) or duckdb for L0 flush
 	DuckDBStorageVersion string           // STORAGE_VERSION for created .duckdb files
+	// HotSnapshotReuse is how long a successful hot snapshot stays fresh for
+	// ExportHotSnapshotIfStale. Zero means every IfStale call exports.
+	HotSnapshotReuse time.Duration
 }
 
 // Engine manages lazy-open DuckDB databases per tenant namespace.
@@ -93,6 +96,8 @@ type Engine struct {
 	// a single run, keyed by tenant name.
 	exportGroup singleflight.Group
 	exporting   sync.Map // tenant → *atomic.Int32 in-flight snapshot callers
+	// lastHotExport is tenant → clock time of the last successful snapshot COPY.
+	lastHotExport sync.Map
 
 	seriesMu         sync.Mutex
 	seriesByTenant   map[string]*cachedSeries

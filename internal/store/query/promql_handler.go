@@ -140,11 +140,11 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		return
 	}
 
-	// A writer flushes fresh hot rows so its own reads are current; a read-only
-	// replica serves the writer's snapshot as-is and never writes here.
+	// A writer refreshes hot/current.* when the last COPY is older than the
+	// snapshot ticker; a read-only replica never writes here.
 	if h.cfg.RunJobs && h.eng != nil && !h.eng.SnapshotInFlight(ns) {
 		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to the sandbox query below.
-		if err := h.eng.ExportHotSnapshot(ns); err != nil {
+		if err := h.eng.ExportHotSnapshotIfStale(ns); err != nil {
 			h.logger.Error("promql hot snapshot", "ns", ns, "err", err)
 			h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
 			return
