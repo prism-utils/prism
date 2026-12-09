@@ -120,7 +120,9 @@ func (e *Engine) exportHotSnapshot(tenant string) error {
 }
 
 func hotSnapshotSelectSQL() string {
-	return fmt.Sprintf("SELECT * FROM %s ORDER BY ts", hotCurrentTable)
+	// DuckDB names this catalog `engine` from engine.duckdb. ATTACH of the
+	// export dest would otherwise let unqualified hot_current bind there.
+	return fmt.Sprintf("SELECT * FROM engine.%s ORDER BY ts", hotCurrentTable)
 }
 
 func (e *Engine) importLegacyMetricsRaw(tenant string) error {

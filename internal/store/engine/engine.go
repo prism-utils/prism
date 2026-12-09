@@ -638,11 +638,18 @@ func segmentNameFormat(now time.Time, format segformat.Format) string {
 }
 
 func duckdbSettingsInit(threads int, memLimit string) func(driver.ExecerContext) error {
-	if threads <= 0 && memLimit == "" {
-		return nil
-	}
 	return func(exec driver.ExecerContext) error {
 		ctx := context.Background()
+		// DuckDB defaults spill to CWD (.tmp) or beside the database file. Store
+		// containers use a read-only rootfs, so temp files must live under TMPDIR.
+		tmp := os.TempDir()
+		if tmp == "" {
+			tmp = "/tmp"
+		}
+		q := fmt.Sprintf("SET temp_directory='%s'", strings.ReplaceAll(filepath.Join(tmp, "duckdb-engine"), "'", "''"))
+		if _, err := exec.ExecContext(ctx, q, nil); err != nil {
+			return fmt.Errorf("engine: set temp_directory: %w", err)
+		}
 		if threads > 0 {
 			q := fmt.Sprintf("SET threads=%d", threads)
 			if _, err := exec.ExecContext(ctx, q, nil); err != nil {

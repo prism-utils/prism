@@ -585,7 +585,12 @@ func applySandboxLoad(ctx context.Context, conn *sql.Conn, limits sandboxLimits)
 	if limits.MemoryLimit != "" {
 		steps = append(steps, fmt.Sprintf("SET memory_limit='%s'", escapeSQLLiteral(limits.MemoryLimit)))
 	}
+	tmp := os.TempDir()
+	if tmp == "" {
+		tmp = "/tmp"
+	}
 	steps = append(steps,
+		fmt.Sprintf("SET temp_directory='%s'", escapeSQLLiteral(filepath.Join(tmp, "duckdb-sql"))),
 		"SET max_temp_directory_size='0B'",
 		"LOAD parquet",
 	)
