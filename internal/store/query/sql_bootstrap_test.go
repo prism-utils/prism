@@ -116,7 +116,7 @@ func TestApplySandboxLoad_setsTempDirectoryUnderOSTempDir(t *testing.T) {
 	if err := conn.QueryRowContext(context.Background(), "SELECT current_setting('preserve_insertion_order')").Scan(&order); err != nil {
 		t.Fatal(err)
 	}
-	if strings.ToLower(order) != "false" {
+	if !strings.EqualFold(order, "false") {
 		t.Fatalf("preserve_insertion_order=%q want false", order)
 	}
 }
