@@ -139,9 +139,8 @@ func (qr *sandboxQuerier) Close() error {
 // false. It reads only distinct label sets (not every sample), so label and
 // series endpoints stay bounded by series cardinality rather than sample count.
 func (qr *sandboxQuerier) forEachDistinctSeries(ctx context.Context, matchers []*labels.Matcher, fn func(labels.Labels) bool) error {
-	//nolint:gosec // G201: view is a package const; time bounds are bound as ? params.
-	sqlText := fmt.Sprintf(`SELECT DISTINCT "__name__", labels FROM %s WHERE epoch_ms(ts) >= ? AND epoch_ms(ts) <= ?`, qr.view)
-	rows, err := qr.conn.QueryContext(ctx, sqlText, qr.mint, qr.maxt)
+	sqlText, args := distinctSeriesSQL(qr.view, qr.mint, qr.maxt, matchers)
+	rows, err := qr.conn.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return err
 	}
@@ -182,31 +181,79 @@ func capSorted(m map[string]struct{}, limit int) []string {
 	return out
 }
 
-// buildSelectSQL pushes the selective __name__ equality (when present) and the
-// time bounds into DuckDB and orders by (name, labels, t) so a single streamed
-// cursor groups consecutive rows into series without a server-side sort here.
+// buildSelectSQL pushes time bounds plus equality / not-equal matchers into
+// DuckDB and orders by (name, labels, t) so a streamed cursor groups rows into
+// series. Regex matchers stay in Go after the scan.
 func buildSelectSQL(view string, mint, maxt int64, matchers []*labels.Matcher) (string, []any) {
 	var sb strings.Builder
 	//nolint:gosec // G201: view is a package const; all values are bound as ? params.
 	fmt.Fprintf(&sb, `SELECT "__name__", labels, value, CAST(epoch_ms(ts) AS BIGINT) AS t FROM %s WHERE epoch_ms(ts) >= ? AND epoch_ms(ts) <= ?`, view)
 	args := []any{mint, maxt}
-	if name, ok := equalNameMatcher(matchers); ok {
-		sb.WriteString(` AND "__name__" = ?`)
-		args = append(args, name)
-	}
+	appendMatcherPushdown(&sb, &args, matchers)
 	sb.WriteString(` ORDER BY "__name__", labels, t`)
 	return sb.String(), args
 }
 
-// equalNameMatcher returns the __name__ value when exactly one equality matcher
-// pins the metric name, letting DuckDB prune to a single metric before scanning.
-func equalNameMatcher(matchers []*labels.Matcher) (string, bool) {
+func distinctSeriesSQL(view string, mint, maxt int64, matchers []*labels.Matcher) (string, []any) {
+	var sb strings.Builder
+	//nolint:gosec // G201: view is a package const; all values are bound as ? params.
+	fmt.Fprintf(&sb, `SELECT DISTINCT "__name__", labels FROM %s WHERE epoch_ms(ts) >= ? AND epoch_ms(ts) <= ?`, view)
+	args := []any{mint, maxt}
+	appendMatcherPushdown(&sb, &args, matchers)
+	return sb.String(), args
+}
+
+const labelsContainsPred = `contains(',' || COALESCE(labels, '') || ',', ',' || ? || ',')`
+
+func appendMatcherPushdown(sb *strings.Builder, args *[]any, matchers []*labels.Matcher) {
 	for _, m := range matchers {
-		if m.Name == metricNameLabel && m.Type == labels.MatchEqual {
-			return m.Value, true
+		if m == nil {
+			continue
+		}
+		switch m.Type {
+		case labels.MatchEqual:
+			if m.Name == metricNameLabel {
+				sb.WriteString(` AND "__name__" = ?`)
+				*args = append(*args, m.Value)
+				continue
+			}
+			sb.WriteString(" AND ")
+			sb.WriteString(labelsContainsPred)
+			*args = append(*args, labelPairText(m.Name, m.Value))
+		case labels.MatchNotEqual:
+			if m.Name == metricNameLabel {
+				sb.WriteString(` AND "__name__" != ?`)
+				*args = append(*args, m.Value)
+				continue
+			}
+			sb.WriteString(" AND NOT ")
+			sb.WriteString(labelsContainsPred)
+			*args = append(*args, labelPairText(m.Name, m.Value))
 		}
 	}
-	return "", false
+}
+
+// labelPairText is the stored exposition pair `name="value"` with backslash,
+// quote, and newline escaped in the value.
+func labelPairText(name, value string) string {
+	var b strings.Builder
+	b.Grow(len(name) + len(value) + 3)
+	b.WriteString(name)
+	b.WriteString(`="`)
+	for i := 0; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteByte(value[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func scanSeries(rows *sql.Rows, matchers []*labels.Matcher, maxSamples int) ([]storage.Series, error) {

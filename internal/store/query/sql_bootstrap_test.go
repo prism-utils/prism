@@ -121,6 +121,67 @@ func TestApplySandboxLoad_setsTempDirectoryUnderOSTempDir(t *testing.T) {
 	}
 }
 
+func TestApplySandboxLoad_promQLAllowsBoundedSpill(t *testing.T) {
+	t.Parallel()
+	connector, err := duckdb.NewConnector(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(connector)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = db.Close()
+		_ = connector.Close()
+	})
+
+	if err := applySandboxLoad(context.Background(), conn, sandboxLimits{
+		AllowTempSpill: true,
+		MemoryLimit:    "64MB",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var size string
+	if err := conn.QueryRowContext(context.Background(), "SELECT current_setting('max_temp_directory_size')").Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.TrimSpace(size)
+	if strings.HasPrefix(got, "0") {
+		t.Fatalf("max_temp_directory_size=%q; PromQL sandbox must allow spill", size)
+	}
+}
+
+func TestLabelPairContainsDoesNotMatchSuffixKey(t *testing.T) {
+	t.Parallel()
+	connector, err := duckdb.NewConnector(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := sql.OpenDB(connector)
+	t.Cleanup(func() {
+		_ = db.Close()
+		_ = connector.Close()
+	})
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE t (labels VARCHAR)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO t VALUES ('pod_namespace="ns-a"'), ('namespace="ns-a"'), ('id="/",namespace="ns-a"')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	q := `SELECT count(*) FROM t WHERE contains(',' || COALESCE(labels, '') || ',', ',' || ? || ',')`
+	if err := db.QueryRowContext(ctx, q, `namespace="ns-a"`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("contains matched %d rows, want 2 (not pod_namespace)", n)
+	}
+}
+
 func TestApplySandboxLoad_keepsMaxTempDirectorySizeZero(t *testing.T) {
 	t.Parallel()
 	connector, err := duckdb.NewConnector(":memory:", nil)
