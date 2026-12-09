@@ -1,6 +1,6 @@
 # Spec: PromQL label matcher pushdown
 
-Status: READY
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/promql-label-pushdown-a2e2`
 - **Owner phase:** developer
@@ -34,12 +34,12 @@ Billing Cost trend (`sum(rate(container_cpu_usage_seconds_total{id!="/",namespac
 
 ## 5. Acceptance checklist
 
-- [ ] `buildSelectSQL` pushes non-name `MatchEqual` and `MatchNotEqual` as bound `contains` predicates
-- [ ] Regex / name-regex matchers are not pushed
-- [ ] Distinct-series SELECT uses the same matcher pushdown
-- [ ] PromQL sandbox may spill up to `memory_limit`; `/sql` stays `0B`
-- [ ] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
-- [ ] `make lint test` green locally
+- [x] `buildSelectSQL` pushes non-name `MatchEqual` and `MatchNotEqual` as bound `contains` predicates
+- [x] Regex / name-regex matchers are not pushed
+- [x] Distinct-series SELECT uses the same matcher pushdown
+- [x] PromQL sandbox may spill up to `memory_limit`; `/sql` stays `0B`
+- [x] Tests written first (a `test:` commit precedes implementation) — CONTRIBUTING.md §1
+- [x] `make lint test` green locally
 
 ## 6. Mandatory review gates
 

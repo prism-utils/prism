@@ -556,6 +556,9 @@ type sandboxLimits struct {
 	Threads     int
 	MatNames    []string
 	ColdDir     string
+	// AllowTempSpill lets DuckDB spill ORDER BY / hash up to MemoryLimit
+	// (256MB when MemoryLimit is empty). Ad-hoc /sql keeps this false.
+	AllowTempSpill bool
 }
 
 func applySandboxBootstrap(ctx context.Context, conn *sql.Conn, tenantRoot string, limits sandboxLimits) error {
@@ -589,10 +592,17 @@ func applySandboxLoad(ctx context.Context, conn *sql.Conn, limits sandboxLimits)
 	if tmp == "" {
 		tmp = "/tmp"
 	}
+	tempSize := "0B"
+	if limits.AllowTempSpill {
+		tempSize = limits.MemoryLimit
+		if tempSize == "" {
+			tempSize = "256MB"
+		}
+	}
 	steps = append(steps,
 		fmt.Sprintf("SET temp_directory='%s'", escapeSQLLiteral(filepath.Join(tmp, "duckdb-sql"))),
 		"SET preserve_insertion_order=false",
-		"SET max_temp_directory_size='0B'",
+		fmt.Sprintf("SET max_temp_directory_size='%s'", escapeSQLLiteral(tempSize)),
 		"LOAD parquet",
 	)
 	for _, q := range steps {

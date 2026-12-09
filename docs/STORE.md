@@ -1022,7 +1022,7 @@ order; **`lock_configuration=true` last**). Bundled DuckDB is **≥1.2** via
 `go-duckdb/v2`.
 
 1. `SET threads` / `SET memory_limit` — from config when set
-2. `SET max_temp_directory_size='0B'`
+2. `SET max_temp_directory_size='0B'` on `/sql`; PromQL sets this to the sandbox `memory_limit` so `ORDER BY` can spill
 3. `LOAD parquet`
 4. `SET allowed_directories=['<abs tenantRoot>']` — required read boundary
 5. `CREATE VIEW metrics AS …` — lazy union over a pinned hot snapshot inode + tier parquet

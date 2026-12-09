@@ -165,9 +165,10 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		HotWindow: h.cfg.HotWindow,
 	}
 	conn, cleanup, err := prepareMetricsSandbox(ctx, absRoot, opts, sandboxLimits{
-		MemoryLimit: h.cfg.MemoryLimit,
-		Threads:     h.cfg.Threads,
-		ColdDir:     h.cfg.ColdDir,
+		MemoryLimit:    h.cfg.MemoryLimit,
+		Threads:        h.cfg.Threads,
+		ColdDir:        h.cfg.ColdDir,
+		AllowTempSpill: true,
 	})
 	if err != nil {
 		if apiErr := execErrorIfCtx(ctx, err); apiErr != nil {

@@ -61,7 +61,7 @@ DISTINCT or `/sql` sandbox cannot inherit host RAM.
 |---|---|
 | Scans, filters, `COUNT`, `LIKE` | ~constant (streamed row-groups) |
 | `GROUP BY`, `DISTINCT`, `JOIN` | ~cardinality (hash tables) |
-| `ORDER BY`, large result sets | ~rows (can spill on engine; sandbox cannot) |
+| `ORDER BY`, large result sets | ~rows (engine and PromQL sandbox can spill; `/sql` cannot) |
 
 Peak working set often scales with **`DUCKDB_THREADS`** (parallel operators).
 
@@ -75,11 +75,13 @@ True overflow surfaces as a **catchable query error**, not a process crash.
 | Instance | Temp directory | On limit exceeded |
 |---|---|---|
 | `/sql` sandbox | `max_temp_directory_size='0B'` | **Fail-fast** — query errors immediately; bounded, predictable |
-| Tenant engine (`/query`) | Default temp dir | **Can spill** to disk under the tenant root |
+| PromQL sandbox (`/query`, `/query_range`) | `max_temp_directory_size` = sandbox `memory_limit` | **Bounded spill** — `ORDER BY` of a pruned selector can finish |
+| Tenant engine | Default temp dir | **Can spill** to disk under the tenant root |
 
-The sandbox sets `max_temp_directory_size='0B'` so ad-hoc SQL cannot grow
-unbounded via spill. Structured query on the tenant engine keeps spill as a
-safety valve.
+Ad-hoc `/sql` stays at `0B` so untrusted SQL cannot grow unbounded via spill.
+PromQL is a controlled `SELECT` with label matchers pushed into DuckDB; it may
+spill up to the sandbox memory cap. The tenant engine keeps spill as a safety
+valve.
 
 ---
 
