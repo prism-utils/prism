@@ -163,8 +163,81 @@ func TestBuildSelectSQLNoNamePushdown(t *testing.T) {
 	if strings.Contains(sqlText, `"__name__" = ?`) {
 		t.Fatalf("must not push regex/non-name matcher: %s", sqlText)
 	}
+	if strings.Contains(sqlText, "contains(") {
+		t.Fatalf("must not push regex matcher into labels contains: %s", sqlText)
+	}
 	if len(args) != 2 {
 		t.Fatalf("args wrong: %v", args)
+	}
+}
+
+func TestBuildSelectSQLEqualLabelPushdown(t *testing.T) {
+	name := labels.MustNewMatcher(labels.MatchEqual, metricNameLabel, "container_cpu_usage_seconds_total")
+	ns := labels.MustNewMatcher(labels.MatchEqual, "namespace", "user-fknjdouh-apps")
+	sqlText, args := buildSelectSQL("metrics", 100, 200, []*labels.Matcher{name, ns})
+	if !strings.Contains(sqlText, `"__name__" = ?`) {
+		t.Fatalf("missing name pushdown: %s", sqlText)
+	}
+	if !strings.Contains(sqlText, "contains(") {
+		t.Fatalf("missing equality label pushdown: %s", sqlText)
+	}
+	if strings.Contains(sqlText, "AND NOT contains(") {
+		t.Fatalf("equal matcher must not emit NOT contains: %s", sqlText)
+	}
+	if len(args) != 4 {
+		t.Fatalf("args want 4 (mint, maxt, name, pair) got %v", args)
+	}
+	if args[2] != "container_cpu_usage_seconds_total" {
+		t.Fatalf("name arg: %v", args[2])
+	}
+	if args[3] != `namespace="user-fknjdouh-apps"` {
+		t.Fatalf("label pair arg: %v", args[3])
+	}
+}
+
+func TestBuildSelectSQLNotEqualLabelPushdown(t *testing.T) {
+	name := labels.MustNewMatcher(labels.MatchEqual, metricNameLabel, "container_cpu_usage_seconds_total")
+	id := labels.MustNewMatcher(labels.MatchNotEqual, "id", "/")
+	ns := labels.MustNewMatcher(labels.MatchEqual, "namespace", "user-fknjdouh-apps")
+	sqlText, args := buildSelectSQL("metrics", 1, 2, []*labels.Matcher{name, id, ns})
+	if !strings.Contains(sqlText, `"__name__" = ?`) {
+		t.Fatalf("missing name pushdown: %s", sqlText)
+	}
+	if !strings.Contains(sqlText, "AND NOT contains(") {
+		t.Fatalf("missing not-equal pushdown: %s", sqlText)
+	}
+	if strings.Count(sqlText, "contains(") != 2 {
+		t.Fatalf("want two contains predicates: %s", sqlText)
+	}
+	if len(args) != 5 {
+		t.Fatalf("args want 5 got %v", args)
+	}
+	if args[3] != `id="/"` {
+		t.Fatalf("id pair: %v", args[3])
+	}
+	if args[4] != `namespace="user-fknjdouh-apps"` {
+		t.Fatalf("ns pair: %v", args[4])
+	}
+}
+
+func TestLabelPairTextEscapesQuotes(t *testing.T) {
+	got := labelPairText(`path`, `a"b`)
+	if got != `path="a\"b"` {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestDistinctSeriesSQLPushesLabelMatchers(t *testing.T) {
+	ns := labels.MustNewMatcher(labels.MatchEqual, "namespace", "ns-a")
+	sqlText, args := distinctSeriesSQL("metrics", 10, 20, []*labels.Matcher{ns})
+	if !strings.Contains(sqlText, "SELECT DISTINCT") {
+		t.Fatalf("want distinct: %s", sqlText)
+	}
+	if !strings.Contains(sqlText, "contains(") {
+		t.Fatalf("missing label pushdown: %s", sqlText)
+	}
+	if len(args) != 3 || args[2] != `namespace="ns-a"` {
+		t.Fatalf("args: %v", args)
 	}
 }
 
