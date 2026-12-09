@@ -23,7 +23,7 @@ segments, materializes rollups, and exposes read-only query endpoints.
 |---|---|
 | **Ingest** | HTTP `POST /{ns}/ingest/{artifact}` (Parquet windows) and optional Arrow Flight `DoPut` when `FLIGHT_ADDR` is set — shared validation chain, lands in `hot_current`. |
 | **Hot window** | Time-bounded ingest buffer (`HOT_WINDOW_*`); rolled to `hot_prev`, flushed to L0 on schedule (`FLUSH_TICK_SECONDS`) reconstructed from on-disk hot rows (survives restart), or opportunistically on ingest. |
-| **Hot snapshot** | Near-real-time export of `hot_current` to `hot/current.parquet` or `hot/current.duckdb` (`HOT_SEGMENT_FORMAT`, default `parquet`; `HOT_SNAPSHOT_SECONDS`). |
+| **Hot snapshot** | Near-real-time export of `hot_current` to `hot/current.parquet` or `hot/current.duckdb` (`HOT_SEGMENT_FORMAT`, default `parquet`; ticker every `HOT_SNAPSHOT_SECONDS`; writer PromQL/`/sql` reuse a snapshot younger than that window). |
 | **Tiered storage** | Immutable Parquet segments `L0`…`L{n}` (`MAX_TIER`); Lucene-style merge compaction when `SEGMENTS_PER_TIER` reached. |
 | **Merges** | Background tier merges (`MERGE_TICK_SECONDS`); honors `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT`. |
 | **Rollups** | Downsampled Parquet under `rollups/{step}/` after L1+ merges (`ROLLUP_STEPS`); same DuckDB caps as merges. PromQL/`/sql` do not read them. |
@@ -579,12 +579,12 @@ A Grafana plugin that `read_parquet`s the published `current.parquet` path
 can still race with export; that glob path is unsupported. Metrics dashboards
 use PromQL, which goes through the sandbox pin.
 
-Exports for one tenant are serialized: a writer store exports per query request
-(PromQL and `/sql`), so a dashboard firing many panels at once — plus the
-snapshot ticker — would otherwise run overlapping exports against the same
-tenant database, which DuckDB rejects (`ATTACH` of one file/alias twice on a
-connection). Overlapping callers share the single in-flight export and its
-result, so a burst of N queries costs one export.
+Exports for one tenant are serialized. Overlapping callers share one in-flight
+COPY (`ATTACH` of the same file/alias twice on a connection is a DuckDB error).
+The snapshot ticker always rewrites `hot/current.*`. PromQL and `/sql` on a
+writer skip that COPY when the last successful export for the tenant is still
+younger than `HOT_SNAPSHOT_SECONDS`, so a dashboard or billing fan-out does not
+clone `hot_current` once per panel. A read-only replica never exports.
 
 Metrics flush→L0 and parquet-source tier merges emit `.parquet` or `.duckdb`
 according to `MERGE_SEGMENT_FORMAT` (default `parquet`). DuckDB-source packs stay

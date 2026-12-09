@@ -1,6 +1,6 @@
 # Spec: Reuse a fresh hot snapshot on PromQL / SQL (24h billing)
 
-Status: READY
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/hot-snapshot-reuse-a2e2`
 - **Owner phase:** developer
@@ -60,14 +60,14 @@ successful export for that tenant is younger than `HOT_SNAPSHOT_SECONDS`.
 
 ## 5. Acceptance checklist
 
-- [ ] `ExportHotSnapshotIfStale` skips COPY when last export age `< HotSnapshotReuse`
-- [ ] Second IfStale after advancing the clock past reuse performs a new COPY
-- [ ] `ExportHotSnapshot` (ticker/force) still COPY even when the snapshot is fresh
-- [ ] PromQL and `/sql` writer handlers call IfStale
-- [ ] `cmd/prism-store` sets `HotSnapshotReuse` from `HOT_SNAPSHOT_SECONDS`
-- [ ] STORE.md / CONFIG.md describe reuse on the read path
-- [ ] Tests written first (a `test:` commit precedes implementation)
-- [ ] `make lint test` green locally
+- [x] `ExportHotSnapshotIfStale` skips COPY when last export age `< HotSnapshotReuse`
+- [x] Second IfStale after advancing the clock past reuse performs a new COPY
+- [x] `ExportHotSnapshot` (ticker/force) still COPY even when the snapshot is fresh
+- [x] PromQL and `/sql` writer handlers call IfStale
+- [x] `cmd/prism-store` sets `HotSnapshotReuse` from `HOT_SNAPSHOT_SECONDS`
+- [x] STORE.md / CONFIG.md describe reuse on the read path
+- [x] Tests written first (a `test:` commit precedes implementation)
+- [x] `make lint test` green locally
 
 ## 6. Mandatory review gates
 

@@ -796,7 +796,7 @@ see [`STORE.md`](STORE.md).
 | `E2E_EXPOSE_QUERY_SQL` | string | _(empty — off)_ | When `1`, structured query JSON includes generated SQL (e2e/regression only). |
 | `FLIGHT_ADDR` | string | _(empty — off)_ | When set, binds an Arrow Flight `DoPut` receiver on this address. |
 | `FLUSH_TICK_SECONDS` | int (seconds) | `30` | Hot→L0 flush ticker interval. |
-| `HOT_SNAPSHOT_SECONDS` | int (seconds) | `15` | Hot snapshot export ticker interval. |
+| `HOT_SNAPSHOT_SECONDS` | int (seconds) | `15` | Hot snapshot export ticker interval. Writer PromQL/`/sql` also skip a new COPY while the last successful export for that tenant is younger than this window (same freshness bound as the ticker). |
 | `HOT_SEGMENT_FORMAT` | string | `parquet` | On-disk format for the metrics hot snapshot (`hot/current.parquet` or `hot/current.duckdb`). Values: `parquet` \| `duckdb`. Invalid values fail startup. Live `engine.duckdb` is unchanged; this is the sandbox/replica export only. Binary default stays `parquet` for back-compat. Recommended writer env when `COLD_DATA_DIR` is set: `duckdb` (cold dest is still parquet via promote convert). |
 | `MERGE_SEGMENT_FORMAT` | string | `parquet` | On-disk format for metrics flush→L0 and parquet-source metrics/logs tier merges (`.parquet` or `.duckdb`). DuckDB-source packs stay `.duckdb` regardless of this value (same-type merge; dest extension follows payload magic). Values: `parquet` \| `duckdb`. Invalid values fail startup. Binary default stays `parquet`. Recommended writer env when `COLD_DATA_DIR` is set: `duckdb` (L1+ promote converts to parquet on cold). |
 | `DUCKDB_STORAGE_VERSION` | string | `v1.0.0` | `STORAGE_VERSION` pin for newly created `.duckdb` hot/merge artifacts (must be readable by the bundled go-duckdb). |

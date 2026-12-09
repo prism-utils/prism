@@ -341,6 +341,26 @@ func TestOverlappingSnapshotsStillSingleExport(t *testing.T) {
 	}
 }
 
+func TestExportHotSnapshotIfStaleZeroReuseAlwaysExports(t *testing.T) {
+	start := time.Unix(1700000000, 0).UTC()
+	e, _ := testEngine(t, start, time.Hour)
+	ingestOneWindow(t, e, testTenant)
+
+	var runs atomic.Int32
+	t.Cleanup(func() { exportBarrier = nil })
+	exportBarrier = func() { runs.Add(1) }
+
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("first IfStale: %v", err)
+	}
+	if err := e.ExportHotSnapshotIfStale(testTenant); err != nil {
+		t.Fatalf("second IfStale: %v", err)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("want 2 COPY when reuse is unset, got %d", got)
+	}
+}
+
 func TestExportHotSnapshotIfStaleSkipsWithinReuseWindow(t *testing.T) {
 	start := time.Unix(1700000000, 0).UTC()
 	clk := start

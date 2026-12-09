@@ -203,15 +203,15 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 		// `engine.duckdb: Read-only file system` or a DuckDB write-lock conflict
 		// with the writer that holds the same file.
 		//
-		// A store that runs jobs (the writer / all-in-one) first flushes live hot
-		// rows to the configured hot snapshot so its own reads are fresh; a
-		// replica serves the writer-produced snapshot as-is (bounded by the
-		// snapshot interval). A tenant with no segment files still answers via
-		// an empty, correctly-typed `metrics` view, so freshly-provisioned /
-		// hot-only-empty tenants return zero rows rather than a misleading 400.
+		// A store that runs jobs (the writer / all-in-one) copies live hot rows
+		// into the published snapshot when the last COPY is older than the
+		// snapshot ticker; a replica serves that file as-is. A tenant with no
+		// segment files still answers via an empty, correctly-typed `metrics`
+		// view, so freshly-provisioned / hot-only-empty tenants return zero
+		// rows rather than a misleading 400.
 		if cfg.RunJobs && !eng.SnapshotInFlight(ns) {
 			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
-			if err := eng.ExportHotSnapshot(ns); err != nil {
+			if err := eng.ExportHotSnapshotIfStale(ns); err != nil {
 				logger.Error("sql hot snapshot", "ns", ns, "err", err)
 				http.Error(w, "query failed", http.StatusInternalServerError)
 				return

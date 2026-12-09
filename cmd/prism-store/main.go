@@ -910,6 +910,7 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 		HotSegmentFormat:     cfg.parsedHotFormat(),
 		MergeSegmentFormat:   cfg.parsedMergeFormat(),
 		DuckDBStorageVersion: cfg.duckdbStorageVersion,
+		HotSnapshotReuse:     cfg.snapshotTick,
 	}, now)
 	eng.SetLogger(logger)
 	defer func() { _ = eng.Close() }()
