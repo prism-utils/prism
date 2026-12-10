@@ -65,7 +65,7 @@ DISTINCT or `/sql` sandbox cannot inherit host RAM.
 |---|---|
 | Scans, filters, `COUNT`, `LIKE` | ~constant (streamed row-groups) |
 | `GROUP BY`, `DISTINCT`, `JOIN` | ~cardinality (hash tables) |
-| `ORDER BY`, large result sets | ~rows (engine and PromQL sandbox can spill; `/sql` cannot) |
+| `ORDER BY`, large result sets | ~rows (engine and replica PromQL sandbox can spill; writer PromQL uses the query handle, no extra instance; `/sql` cannot) |
 
 Peak working set often scales with **`DUCKDB_THREADS`** (parallel operators).
 

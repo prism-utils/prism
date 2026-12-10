@@ -792,7 +792,7 @@ see [`STORE.md`](STORE.md).
 | `DATA_DIR` | string | `/data` | Shared data root for all tenants. |
 | `DUCKDB_MEMORY_LIMIT` | string | _(empty)_ | **Total** DuckDB budget for the tenant engine **plus one** extra instance (`/sql` sandbox, COUNT DISTINCT parquet, merge, or rollup). Split 2/3 engine + 1/3 extra (see `PRISM_EPHEMERAL_DUCKDB_MEMORY`). Unset ⇒ DuckDB default (~80% RAM) on the engine; extra instances still SET `128MB`. |
 | `DUCKDB_THREADS` | int | `0` (unset) | DuckDB `threads` when `> 0` on **merge/lifecycle** (and query when `QUERY_DUCKDB_THREADS` unset). Unset ⇒ DuckDB default. Keep at `1` on small memory envelopes. |
-| `QUERY_DUCKDB_THREADS` | int | _(falls back to `DUCKDB_THREADS`)_ | DuckDB `threads` for `/sql`, Loki, and PromQL sandboxes only. When the logs open set exceeds 500 files, sandboxes fall back to 1 thread. |
+| `QUERY_DUCKDB_THREADS` | int | _(falls back to `DUCKDB_THREADS`)_ | DuckDB `threads` for `/sql`, Loki, and replica PromQL sandboxes only. Writer PromQL uses the tenant query handle (no extra instance). When the logs open set exceeds 500 files, sandboxes fall back to 1 thread. |
 | `E2E_EXPOSE_QUERY_SQL` | string | _(empty — off)_ | When `1`, structured query JSON includes generated SQL (e2e/regression only). |
 | `FLIGHT_ADDR` | string | _(empty — off)_ | When set, binds an Arrow Flight `DoPut` receiver on this address. |
 | `FLUSH_TICK_SECONDS` | int (seconds) | `30` | Hot→L0 flush ticker interval. |

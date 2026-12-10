@@ -818,19 +818,23 @@ not held across L0 COPY). Replica queries stay file-only and never open
 The optional `sql` field appears only when `E2E_EXPOSE_QUERY_SQL=1` (regression
 guards; not for production).
 
-When `QUERY_HOT_ONLY=true`, the union includes only parts (1)–(2) below; tier
-and rollup Parquet reads are skipped for lower latency on freshness-only
-queries. The same flag also constrains the **SQL API sandbox** (`POST /{tenant}/sql`):
-the `metrics` view unions only the hot snapshot and skips `tiers/L*`. A request
+When `QUERY_HOT_ONLY=true`, the union includes only live hot on a **writer**
+(`hot_current`/`hot_prev`) or the ticker snapshot on a **replica**
+(`hot/current.*`); tier and rollup Parquet reads are skipped for lower latency
+on freshness-only queries. The same flag also constrains the **SQL API**
+(`POST /{tenant}/sql`): writer `metrics` is live hot tables only; replica
+`metrics` unions only the ticker snapshot and skips `tiers/L*`. A request
 `hot_only=true` can only **tighten** (never widen a process that is already
 hot-only). `hot_only=false` still time-prunes overlapping files.
 
-**Auto-hot:** when the query `[start, end)` sits entirely inside the hot
-snapshot’s actual `[min_ts, max_ts]` (parquet/DuckDB stats or the metrics
-manifest), PromQL/`/sql`/`/query` open only that snapshot even without
-`hot_only`. Coverage comes from the **file**, not the reader’s `HOT_WINDOW_*`
-(a replica often has an unused 24h env while the writer flushes every 10m).
-`HOT_WINDOW_*` is a fallback only when stats are missing.
+**Auto-hot:** when the query `[start, end)` sits entirely inside hot coverage,
+overlapping L* is skipped even without `hot_only`. Writer PromQL and
+`GET /query` SELECT live `hot_current`/`hot_prev` and never open
+`hot/current.*`. Replica PromQL/`/sql`/`GET /query` read the ticker snapshot
+sandbox (`hot/current.*` stats or the metrics manifest). Coverage comes from
+live tables (writer) or the **file** (replica), not the reader’s
+`HOT_WINDOW_*` (a replica often has an unused 24h env while the writer flushes
+every 10m). `HOT_WINDOW_*` is a fallback only when stats are missing.
 
 **Open-set prune:** PromQL, `/sql` (when `start`/`end` are supplied), and
 structured `/query` never `open()` a metrics file whose `[min_ts, max_ts]`
@@ -1171,9 +1175,10 @@ errors are `{"status":"error","errorType":"…","error":"…"}`.
   applies the remaining matchers in Go. `series`/`labels` endpoints read only
   distinct `(name, labels)` pairs, so they stay bounded by series cardinality.
 - **Bounds:** `PROMQL_MAX_SAMPLES` (default 50,000,000, mirrors Prometheus
-  `--query.max-samples`) caps samples per query; `QUERY_HOT_ONLY` restricts to the
-  hot snapshot; the shared read queue (on by default) also gates PromQL. Rollup
-  projections are intentionally excluded (they drop labels).
+  `--query.max-samples`) caps samples per query; `QUERY_HOT_ONLY` restricts to
+  live hot tables on a writer and the ticker snapshot on a replica; the shared
+  read queue (on by default) also gates PromQL. Rollup projections are
+  intentionally excluded (they drop labels).
 
 ### Auth, cluster, gating
 

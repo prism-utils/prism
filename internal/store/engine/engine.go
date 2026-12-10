@@ -72,7 +72,7 @@ type Config struct {
 	MergeSegmentFormat   segformat.Format // parquet (default) or duckdb for L0 flush
 	DuckDBStorageVersion string           // STORAGE_VERSION for created .duckdb files
 	// HotSnapshotReuse is how long a successful hot snapshot stays fresh for
-	// ExportHotSnapshotIfStale. Zero means every IfStale call exports.
+	// ticker and replica freshness skips. Zero means every freshness check exports.
 	HotSnapshotReuse time.Duration
 }
 
@@ -99,8 +99,8 @@ type Engine struct {
 	exporting   sync.Map // tenant → *atomic.Int32 in-flight snapshot callers
 	// lastHotExport is tenant → clock time of the last successful snapshot COPY.
 	lastHotExport sync.Map
-	// flushing is tenant → struct{} while flushTenant holds the unlocked L0 COPY
-	// window, so opportunistic ingest cannot start a second roll.
+	// flushing is tenant → struct{} while that tenant's L0 COPY runs unlocked
+	// after flush DDL, so opportunistic ingest cannot start a second roll.
 	flushing sync.Map
 
 	seriesMu         sync.Mutex

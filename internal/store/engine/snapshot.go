@@ -43,9 +43,9 @@ func (e *Engine) ExportHotSnapshot(tenant string) error {
 	return err
 }
 
-// ExportHotSnapshotIfStale is the query-path export: it is a no-op when this
-// process already wrote a snapshot for tenant within HotSnapshotReuse. The
-// ticker still calls ExportHotSnapshot so the published file keeps moving.
+// ExportHotSnapshotIfStale is a no-op when this process already wrote a
+// snapshot for tenant within HotSnapshotReuse. Ticker and replica freshness
+// use this window so a still-fresh published hot file is not rewritten.
 func (e *Engine) ExportHotSnapshotIfStale(tenant string) error {
 	if e.snapshotFresh(tenant) {
 		return nil

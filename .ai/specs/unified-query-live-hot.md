@@ -1,6 +1,6 @@
 # Spec: Writer PromQL reads live hot (no request-path COPY)
 
-Status: CHANGES_REQUESTED
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/unified-query-billing-mat-a2e2`
 - **Owner phase:** developer
@@ -62,8 +62,7 @@ without copying the hot buffer first.
 - [x] Flush exclusive lock is DDL-only; COPY L0 does not hold query lock.
 - [x] Replica PromQL/`/sql` still pin ticker snapshot; never open `engine.duckdb`.
 - [x] `/sql` cannot mutate `hot_current` / `hot_prev`.
-- [ ] Docs: STORE.md, CONFIG.md, MEMORY.md (no extra DuckDB instance on writer PromQL).
-  STORE.md `QUERY_HOT_ONLY` / Auto-hot still say PromQL/`/sql`/`/query` open the hot snapshot; split writer (live tables) vs replica (ticker file) like the later PromQL section.
+- [x] Docs: STORE.md, CONFIG.md, MEMORY.md (no extra DuckDB instance on writer PromQL).
 - [x] `make lint test` green locally (`make full-tests` if I/O/wiring).
 - [x] Tests written first (a `test:` commit precedes implementation)
 
@@ -86,3 +85,5 @@ Reviewer re-ran `make lint` (0 issues), `make test` (cached green), then `go tes
 Passed: `test:` (`abe1e0b`) before `feat:` (`0c89043`); writer PromQL/`GET /query` use `WithQuery` + live `hot_current`/`hot_prev` ∪ L* (skip `/hot/`); no request-path `ExportHotSnapshot`/`IfStale`; replica corrupt `engine.duckdb` still 200; flush COPY unlocked on snap; `/sql` INSERT into hot is 400.
 
 Failed: DESIGN.md + STORE.md Auto-hot/`QUERY_HOT_ONLY` + stale comments (Gate 1/3); `flushing` comment names `flushTenant` (Gate 4).
+
+Developer follow-up: STORE.md `QUERY_HOT_ONLY`/Auto-hot, CONFIG.md, MEMORY.md, DESIGN.md PromQL/SQL/`hot_only` ADRs, `sql_test.go` writer `/sql` comment, snapshot freshness comment, and `flushing` lock/COPY window comment (no function name). Status `IN_REVIEW`; gates left for the reviewer.
