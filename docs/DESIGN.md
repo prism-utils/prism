@@ -764,7 +764,7 @@ Native histograms and PromQL write/rules/remote_write are out of scope.
 ### Loki-compatible logs read API (2026-08)
 
 **Decision:** serve the Grafana Loki HTTP read API
-(`/{ns}/loki/api/v1/{query_range,labels,label/<name>/values}`) over the existing
+(`/{ns}/loki/api/v1/{query,query_range,labels,label/<name>/values}`) over the existing
 file-backed `logs` relation, with a **LogQL subset** — stream selectors plus line
 filters — parsed in-repo and pushed into DuckDB `WHERE` clauses. It reuses the
 **same per-request `/sql` sandbox** (tenant isolation, `allowed_directories`,

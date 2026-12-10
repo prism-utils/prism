@@ -78,7 +78,7 @@ func LokiAPIEnabledFromEnv() bool {
 func LokiRoutePatterns(prefix string) []string {
 	prefix = strings.TrimSuffix(prefix, "/")
 	base := prefix + "/{ns}/loki/api/v1"
-	paths := []string{"/query_range", "/labels", "/label/{name}/values"}
+	paths := []string{"/query_range", "/query", "/labels", "/label/{name}/values"}
 	out := make([]string, 0, len(paths)*2)
 	for _, p := range paths {
 		out = append(out, "GET "+base+p, "POST "+base+p)
