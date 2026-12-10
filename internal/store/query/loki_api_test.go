@@ -506,6 +506,103 @@ func TestLokiLastHourGrafanaRawLogsEmpty(t *testing.T) {
 	}
 }
 
+func lokiQueryURL(base, tenant, expr string) string {
+	return base + "/" + tenant + "/loki/api/v1/query?query=" + url.QueryEscape(expr)
+}
+
+func lokiVectorValue(t *testing.T, env lokiEnvelope) (resultType, value string) {
+	t.Helper()
+	var data struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("vector data: %v body=%s", err, env.Data)
+	}
+	if len(data.Result) != 1 || len(data.Result[0].Value) != 2 {
+		t.Fatalf("vector result = %+v", data)
+	}
+	v, ok := data.Result[0].Value[1].(string)
+	if !ok {
+		t.Fatalf("vector value is %T, want string", data.Result[0].Value[1])
+	}
+	return data.ResultType, v
+}
+
+// TestLokiInstantQueryGrafanaHealth is the Grafana 13 Loki CheckHealth contract:
+// instant vector(1)+vector(1) must 200 with value 2 even when the tenant has no
+// log files, so Connections does not report Unable to connect with Loki.
+func TestLokiInstantQueryGrafanaHealth(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := lokiServer(t, lokiConfig(dataDir))
+	status, env := lokiGet(t, lokiQueryURL(srv.URL, lokiTenant, "vector(1)+vector(1)"))
+	if status != http.StatusOK {
+		t.Fatalf("status=%d error=%q, want 200", status, env.Error)
+	}
+	if env.Status != "success" {
+		t.Fatalf("status field = %q", env.Status)
+	}
+	typ, val := lokiVectorValue(t, env)
+	if typ != "vector" || val != "2" {
+		t.Fatalf("resultType=%q value=%q, want vector/2", typ, val)
+	}
+}
+
+func TestLokiInstantQueryVectorVariants(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := lokiServer(t, lokiConfig(dataDir))
+	cases := []struct {
+		expr string
+		want string
+	}{
+		{"vector(1)", "1"},
+		{"vector(1) + vector(1)", "2"},
+		{"  vector(2)+vector(3)  ", "5"},
+	}
+	for _, tc := range cases {
+		status, env := lokiGet(t, lokiQueryURL(srv.URL, lokiTenant, tc.expr))
+		if status != http.StatusOK {
+			t.Fatalf("%s status=%d error=%q", tc.expr, status, env.Error)
+		}
+		typ, val := lokiVectorValue(t, env)
+		if typ != "vector" || val != tc.want {
+			t.Fatalf("%s resultType=%q value=%q, want vector/%s", tc.expr, typ, val, tc.want)
+		}
+	}
+}
+
+func TestLokiInstantQueryUnsupportedIs400(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, lokiTenant), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	srv := lokiServer(t, lokiConfig(dataDir))
+	status, env := lokiGet(t, lokiQueryURL(srv.URL, lokiTenant, `{job="prism"}`))
+	if status != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400 (not mux 404)", status)
+	}
+	if env.Status != "error" || env.Error == "" {
+		t.Fatalf("envelope = %+v, want status=error", env)
+	}
+}
+
+func TestLokiInstantQueryPostForm(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := lokiServer(t, lokiConfig(dataDir))
+	form := url.Values{"query": []string{"vector(1)+vector(1)"}}
+	status, env := lokiPostForm(t, srv.URL+"/"+lokiTenant+"/loki/api/v1/query", form)
+	if status != http.StatusOK {
+		t.Fatalf("POST status=%d error=%q", status, env.Error)
+	}
+	typ, val := lokiVectorValue(t, env)
+	if typ != "vector" || val != "2" {
+		t.Fatalf("POST resultType=%q value=%q", typ, val)
+	}
+}
+
 func TestLokiUnknownTenant404(t *testing.T) {
 	dataDir := t.TempDir()
 	seedLokiLogs(t, dataDir)
