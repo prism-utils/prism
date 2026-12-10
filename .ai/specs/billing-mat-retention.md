@@ -1,9 +1,9 @@
 # Spec: ns_billing_5m materialize + 365d retention
 
-Status: READY
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/billing-mat-1y-a2e2`
-- **Owner phase:** developer
+- **Owner phase:** reviewer
 - **Depends on:** `unified-query-live-hot` (#204, on main)
 
 ## 1. Task
@@ -41,13 +41,13 @@ flush-time L0) materializations. Raw `RETENTION_DAYS` stays 7. New
 
 ## 5. Acceptance checklist
 
-- [ ] Test-first commit.
-- [ ] Flush L0 writes `materializations/ns_billing_5m/*.parquet` (11-col schema).
-- [ ] Re-merge: live dest mat exists; sources compacted after write.
-- [ ] 7d raw L0 deleted; mat with bucket 30d ago kept; 400d bucket deleted.
-- [ ] `/sql` `mat_ns_billing_5m` does not open `tiers/` or `engine.duckdb` on replica.
-- [ ] Docs CONFIG.md + STORE.md.
-- [ ] `make lint test` green.
+- [x] Test-first commit.
+- [x] Flush L0 writes `materializations/ns_billing_5m/*.parquet` (11-col schema).
+- [x] Re-merge: live dest mat exists; sources compacted after write.
+- [x] 7d raw L0 deleted; mat with bucket 30d ago kept; 400d bucket deleted.
+- [x] `/sql` `mat_ns_billing_5m` does not open `tiers/` or `engine.duckdb` on replica.
+- [x] Docs CONFIG.md + STORE.md.
+- [x] `make lint test` green.
 
 ## 6. Mandatory review gates
 
