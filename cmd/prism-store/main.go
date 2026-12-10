@@ -46,8 +46,10 @@
 // the eligibility clock from each file's max timestamp. Empty COLD_DATA_DIR
 // keeps today's single-root layout. RUN_JOBS=false still reads both roots.
 // Merge-time materializations: MATERIALIZATIONS_FILE points at a YAML list of
-// named SELECT queries run after each merge (see docs/STORE.md). Unset = off.
+// named SELECT queries run after each merge and after each flush L0 (see docs/STORE.md). Unset = off.
 // Invalid file/SQL at load fails start; a runtime SQL error skips that name.
+// MATERIALIZATION_RETENTION_DAYS (default 365) ages those files by MAX(bucket);
+// raw RETENTION_DAYS is unchanged.
 // Window compact: COMPACT_AGE_CATCHUP (default true) packs fully-aged L0s when
 // Lucene finds none; COMPACT_FILE is optional named policies.
 //
@@ -113,16 +115,17 @@ const (
 	// defaultDeleteGraceSec holds a merged-away segment at its original path
 	// long enough for a dashboard that resolved the path over a glob to finish
 	// opening it, since such a reader cannot skip a file that disappeared.
-	defaultDeleteGraceSec    = 120
-	defaultColdAfter         = 12 * time.Hour
-	defaultMaxSegmentBytes   = 2147483648
-	defaultRetentionDays     = 15
-	defaultRollupSteps       = "1m,5m,1h"
-	defaultMaxTier           = 8
-	defaultHotSnapshotSec    = 15
-	defaultFlushTickSec      = 30
-	defaultMergeTickSec      = 60
-	defaultRetentionTickHour = 1
+	defaultDeleteGraceSec               = 120
+	defaultColdAfter                    = 12 * time.Hour
+	defaultMaxSegmentBytes              = 2147483648
+	defaultRetentionDays                = 15
+	defaultMaterializationRetentionDays = 365
+	defaultRollupSteps                  = "1m,5m,1h"
+	defaultMaxTier                      = 8
+	defaultHotSnapshotSec               = 15
+	defaultFlushTickSec                 = 30
+	defaultMergeTickSec                 = 60
+	defaultRetentionTickHour            = 1
 	// Each /sql sandbox honors DUCKDB_MEMORY_LIMIT independently, so peak read
 	// memory is MaxInFlight × that limit: shared writers OOM at higher
 	// concurrency, and a deep queue with a long wait absorbs dashboard fan-out
@@ -238,6 +241,7 @@ func loadConfig() serverConfig {
 		segmentsPerTier:               envInt("SEGMENTS_PER_TIER", defaultSegmentsPerTier),
 		maxSegmentBytes:               envInt64("MAX_SEGMENT_BYTES", defaultMaxSegmentBytes),
 		retentionDays:                 envInt("RETENTION_DAYS", defaultRetentionDays),
+		materializationRetentionDays:  envInt("MATERIALIZATION_RETENTION_DAYS", defaultMaterializationRetentionDays),
 		maxLogFiles:                   envInt("MAX_LOG_FILES", 0),
 		logsRefreshInterval:           time.Duration(envIntAllowZero("LOGS_REFRESH_INTERVAL", defaultLogsRefreshSec)) * time.Second,
 		logsRefreshMaxActs:            envInt("LOGS_REFRESH_MAX_ACTIONS", defaultLogsRefreshMaxActions),
@@ -922,29 +926,30 @@ func runServe(ctx context.Context, cfg *serverConfig, logger *slog.Logger, owned
 	}
 
 	runner := lifecycle.NewRunner(&lifecycle.Config{
-		DataDir:                   cfg.dataDir,
-		ColdDir:                   cfg.coldDir,
-		ColdAfter:                 cfg.coldAfter,
-		SegmentsPerTier:           cfg.segmentsPerTier,
-		MaxSegmentBytes:           cfg.maxSegmentBytes,
-		FloorBytes:                lifecycle.FloorBytesFromHotWindow(cfg.hotWindow),
-		RetentionDays:             cfg.retentionDays,
-		MaxLogFiles:               cfg.maxLogFiles,
-		LogsRefreshInterval:       cfg.logsRefreshInterval,
-		LogsRefreshMaxActions:     cfg.logsRefreshMaxActs,
-		DeleteGrace:               cfg.deleteGrace,
-		RollupSteps:               cfg.rollupSteps,
-		MaxTier:                   cfg.maxTier,
-		Threads:                   cfg.duckdbThreads,
-		MemoryLimit:               cfg.extraDuckDBLimit(),
-		MergeSegmentFormat:        cfg.parsedMergeFormat(),
-		DuckDBStorageVersion:      cfg.duckdbStorageVersion,
-		Logger:                    logger,
-		Recorder:                  cfg.metricsReg,
-		Materializations:          cfg.materializations,
-		CompactAgeCatchup:         cfg.compactAgeCatchup,
-		CompactAgeCatchupMaxBytes: cfg.compactCatchupBytes,
-		CompactFile:               cfg.compact,
+		DataDir:                      cfg.dataDir,
+		ColdDir:                      cfg.coldDir,
+		ColdAfter:                    cfg.coldAfter,
+		SegmentsPerTier:              cfg.segmentsPerTier,
+		MaxSegmentBytes:              cfg.maxSegmentBytes,
+		FloorBytes:                   lifecycle.FloorBytesFromHotWindow(cfg.hotWindow),
+		RetentionDays:                cfg.retentionDays,
+		MaterializationRetentionDays: cfg.materializationRetentionDays,
+		MaxLogFiles:                  cfg.maxLogFiles,
+		LogsRefreshInterval:          cfg.logsRefreshInterval,
+		LogsRefreshMaxActions:        cfg.logsRefreshMaxActs,
+		DeleteGrace:                  cfg.deleteGrace,
+		RollupSteps:                  cfg.rollupSteps,
+		MaxTier:                      cfg.maxTier,
+		Threads:                      cfg.duckdbThreads,
+		MemoryLimit:                  cfg.extraDuckDBLimit(),
+		MergeSegmentFormat:           cfg.parsedMergeFormat(),
+		DuckDBStorageVersion:         cfg.duckdbStorageVersion,
+		Logger:                       logger,
+		Recorder:                     cfg.metricsReg,
+		Materializations:             cfg.materializations,
+		CompactAgeCatchup:            cfg.compactAgeCatchup,
+		CompactAgeCatchupMaxBytes:    cfg.compactCatchupBytes,
+		CompactFile:                  cfg.compact,
 	}, eng, now)
 
 	cfg.compactor = runner

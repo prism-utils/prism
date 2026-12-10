@@ -58,18 +58,21 @@ func (nopRecorder) ObservePromote(int, int, int, int64, int)   {}
 
 // Config drives background merge and retention passes.
 type Config struct {
-	DataDir              string
-	SegmentsPerTier      int
-	MaxSegmentBytes      int64
-	FloorBytes           int64
-	RetentionDays        int
-	MaxLogFiles          int // 0 = disabled
-	RollupSteps          string
-	MaxTier              int
-	Threads              int
-	MemoryLimit          string
-	MergeSegmentFormat   segformat.Format
-	DuckDBStorageVersion string
+	DataDir         string
+	SegmentsPerTier int
+	MaxSegmentBytes int64
+	FloorBytes      int64
+	RetentionDays   int
+	// MaterializationRetentionDays ages materialization parquet by MAX(bucket).
+	// Zero or negative uses 365. Raw RETENTION_DAYS is a separate clock.
+	MaterializationRetentionDays int
+	MaxLogFiles                  int // 0 = disabled
+	RollupSteps                  string
+	MaxTier                      int
+	Threads                      int
+	MemoryLimit                  string
+	MergeSegmentFormat           segformat.Format
+	DuckDBStorageVersion         string
 	// LogsRefreshInterval is the searchable lag budget for logs: once the oldest
 	// buffered landing window reaches this age, the merge tick opens it into a
 	// tier. Zero keeps refreshes count-triggered only.
@@ -128,6 +131,9 @@ func NewRunner(cfg *Config, eng *engine.Engine, now func() time.Time) *Runner {
 	if c.MaxTier <= 0 {
 		c.MaxTier = 8
 	}
+	if c.MaterializationRetentionDays <= 0 {
+		c.MaterializationRetentionDays = 365
+	}
 	log := c.Logger
 	if log == nil {
 		log = slog.Default()
@@ -136,7 +142,7 @@ func NewRunner(cfg *Config, eng *engine.Engine, now func() time.Time) *Runner {
 	if rec == nil {
 		rec = nopRecorder{}
 	}
-	return &Runner{
+	r := &Runner{
 		cfg:        c,
 		eng:        eng,
 		clock:      now,
@@ -144,6 +150,16 @@ func NewRunner(cfg *Config, eng *engine.Engine, now func() time.Time) *Runner {
 		rec:        rec,
 		enqueue:    map[string]merge.MergeAction{},
 		policyLast: map[string]time.Time{},
+	}
+	if eng != nil {
+		eng.SetAfterFlush(r.materializeFlush)
+	}
+	return r
+}
+
+func (r *Runner) materializeFlush(tenant, dest string) {
+	if err := r.runMaterialize(tenant, dest, nil, 0, materialize.PlaneMetrics, r.clock()); err != nil {
+		r.log.Error("materialize flush", "tenant", tenant, "err", err)
 	}
 }
 
@@ -522,7 +538,8 @@ func (r *Runner) mergeLogsArtifact(tenant, artifact string, planner *merge.Plann
 }
 
 // TickRetention reclaims stale scratch then deletes expired tier segments,
-// rollups, log windows, published hot snapshots, and engine hot rows.
+// rollups, materializations (MAX(bucket) clock), log windows, published hot
+// snapshots, and engine hot rows.
 // Per-tenant and per-file failures are logged and skipped so one bad
 // tenant/file cannot block MAX_LOG_FILES or other tenants.
 func (r *Runner) TickRetention() error {
@@ -601,6 +618,7 @@ func (r *Runner) tickRetention() error {
 			}
 		}
 		r.deleteExpiredRollups(tenant, cutoff)
+		r.deleteExpiredMaterializations(tenant, now)
 		if err := r.retainLogsTenant(tenant, now); err != nil {
 			r.log.Error("retention logs", "tenant", tenant, "err", err)
 		}
@@ -704,6 +722,59 @@ func (r *Runner) deleteExpiredRollups(tenant string, cutoff time.Time) {
 				if err := removePath(path); err != nil {
 					r.log.Error("retention delete rollup", "tenant", tenant, "path", path, "err", err)
 				}
+			}
+		}
+	}
+}
+
+func (r *Runner) deleteExpiredMaterializations(tenant string, now time.Time) {
+	days := r.cfg.MaterializationRetentionDays
+	if days <= 0 {
+		days = 365
+	}
+	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	root := filepath.Join(r.cfg.DataDir, tenant, "materializations")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		r.log.Error("retention list materializations", "tenant", tenant, "path", root, "err", err)
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		files, listErr := os.ReadDir(dir)
+		if listErr != nil {
+			r.log.Error("retention list materialize name", "tenant", tenant, "path", dir, "err", listErr)
+			continue
+		}
+		compacted := layout.CompactedSet(files)
+		for _, f := range files {
+			name := f.Name()
+			if f.IsDir() || filepath.Ext(name) != ".parquet" || name[0] == '.' || strings.HasSuffix(name, ".tmp") || name == "_seed.parquet" {
+				continue
+			}
+			if layout.IsCompactedMarker(name) || layout.IsCompactedMarkerTemp(name) {
+				continue
+			}
+			if _, held := compacted[name]; held {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			maxBucket, statErr := materialize.StatMaxBucket(path)
+			if statErr != nil {
+				r.log.Error("retention mat stat", "tenant", tenant, "path", path, "err", statErr)
+				continue
+			}
+			if maxBucket.IsZero() || !maxBucket.Before(cutoff) {
+				continue
+			}
+			if err := removePath(path); err != nil {
+				r.log.Error("retention delete materialization", "tenant", tenant, "path", path, "err", err)
 			}
 		}
 	}

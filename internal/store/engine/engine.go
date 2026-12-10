@@ -103,6 +103,9 @@ type Engine struct {
 	// after flush DDL, so opportunistic ingest cannot start a second roll.
 	flushing sync.Map
 
+	afterFlushMu sync.Mutex
+	afterFlush   func(tenant, dest string)
+
 	seriesMu         sync.Mutex
 	seriesByTenant   map[string]*cachedSeries
 	seriesCountGroup singleflight.Group
@@ -145,6 +148,24 @@ func New(cfg Config, now func() time.Time) *Engine { //nolint:gocritic // Config
 		coalesce:       make(map[logCoalesceKey]*logCoalesceBuf),
 		seriesByTenant: make(map[string]*cachedSeries),
 	}
+}
+
+// SetAfterFlush installs a callback run after a successful L0 COPY and catalog
+// sync. It is invoked without the ingest lock. A nil fn clears the hook.
+func (e *Engine) SetAfterFlush(fn func(tenant, dest string)) {
+	e.afterFlushMu.Lock()
+	defer e.afterFlushMu.Unlock()
+	e.afterFlush = fn
+}
+
+func (e *Engine) callAfterFlush(tenant, dest string) {
+	e.afterFlushMu.Lock()
+	fn := e.afterFlush
+	e.afterFlushMu.Unlock()
+	if fn == nil || dest == "" {
+		return
+	}
+	fn(tenant, dest)
 }
 
 // SetLogger installs the logger used for per-tenant flush/snapshot failures.
@@ -434,6 +455,7 @@ func (e *Engine) flushTenant(tenant string) error {
 	if err := metricsmeta.SyncAfterChangeRoots(context.Background(), e.cfg.DataDir, e.cfg.ColdDir, tenant); err != nil {
 		return fmt.Errorf("engine: metrics catalog: %w", err)
 	}
+	e.callAfterFlush(tenant, final)
 	return nil
 }
 
