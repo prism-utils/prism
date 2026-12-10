@@ -17,19 +17,48 @@ type metricsSource struct {
 	Alias string // set for duckdb after ATTACH; empty for parquet
 }
 
-func attachMetricsDuckDB(ctx context.Context, conn *sql.Conn, sources []metricsSource) error {
+func attachMetricsDuckDB(ctx context.Context, conn *sql.Conn, sources []metricsSource) ([]metricsSource, error) {
+	out := make([]metricsSource, 0, len(sources))
 	for i := range sources {
 		if !segformat.IsDuckDB(sources[i].Path) {
+			out = append(out, sources[i])
 			continue
 		}
 		alias := fmt.Sprintf("mseg_%d", i)
-		q := fmt.Sprintf("ATTACH '%s' AS %s (READ_ONLY)", layout.ToSlash(sources[i].Path), alias)
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("attach metrics %s: %w", sources[i].Path, err)
+		ok, err := attachDuckDBMetricsTable(ctx, conn, sources[i].Path, alias)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
 		}
 		sources[i].Alias = alias
+		out = append(out, sources[i])
 	}
-	return nil
+	return out, nil
+}
+
+type execContext = interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// attachDuckDBMetricsTable ATTACHes path as alias when it has a metrics table.
+// Files that attach but lack that table (logs duckdb, mid-merge empty) are
+// detached and skipped so one bad sibling cannot 500 the whole union.
+func attachDuckDBMetricsTable(ctx context.Context, q execContext, path, alias string) (bool, error) {
+	stmt := fmt.Sprintf("ATTACH '%s' AS %s (READ_ONLY)", layout.ToSlash(path), alias)
+	if _, err := q.ExecContext(ctx, stmt); err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "already") {
+			return liveTableExists(ctx, q, alias+"."+segformat.MetricsTable), nil
+		}
+		return false, fmt.Errorf("attach metrics %s: %w", path, err)
+	}
+	if liveTableExists(ctx, q, alias+"."+segformat.MetricsTable) {
+		return true, nil
+	}
+	_, _ = q.ExecContext(ctx, "DETACH "+alias)
+	return false, nil
 }
 
 func sandboxMetricsUnionSQLFromSources(sources []metricsSource) (string, error) {

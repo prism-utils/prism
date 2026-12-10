@@ -93,10 +93,12 @@ func (b *Builder) buildSQL(ctx context.Context, req *Request, db *sql.DB) (strin
 					continue
 				}
 				alias := sanitizeAlias(fmt.Sprintf("qseg_%s", strings.TrimSuffix(filepath.Base(s.Path), ext)))
-				if _, err := db.ExecContext(ctx, fmt.Sprintf(
-					"ATTACH '%s' AS %s (READ_ONLY)", layout.ToSlash(s.Path), alias,
-				)); err != nil {
-					return "", nil, fmt.Errorf("query: attach %s: %w", s.Path, err)
+				ok, err := attachDuckDBMetricsTable(ctx, db, s.Path, alias)
+				if err != nil {
+					return "", nil, err
+				}
+				if !ok {
+					continue
 				}
 				parts = append(parts, fmt.Sprintf(
 					"SELECT * FROM %s.metrics WHERE ts >= ? AND ts < ?", alias,

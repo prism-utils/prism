@@ -1,7 +1,10 @@
 package query_test
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	duckdb "github.com/marcboeker/go-duckdb/v2"
 	"github.com/prism-utils/prism/internal/store/engine"
+	"github.com/prism-utils/prism/internal/store/metricsmeta"
 	"github.com/prism-utils/prism/internal/store/query"
+	"github.com/prism-utils/prism/internal/store/segformat"
 	"github.com/prism-utils/prism/internal/store/testparquet"
 )
 
@@ -365,5 +371,94 @@ func TestHandlerReplicaCorruptEngineFileOnly(t *testing.T) {
 	}
 	if !json.Valid(body) {
 		t.Fatalf("replica GET /query body not JSON: %s", body)
+	}
+}
+
+func TestReplicaPromQLSkipsDuckDBWithoutMetricsTable(t *testing.T) {
+	dataDir := t.TempDir()
+	seedPromMetrics(t, dataDir)
+	plantDuckDBWithoutMetrics(t, dataDir, promTenant, promBase)
+	plantStaleMetricsManifest(t, dataDir, promTenant, promBase, "tiers/L0/seg.parquet", "tiers/L0/no-metrics.duckdb")
+
+	srv := promServer(t, promConfig(dataDir))
+	end := promBase.Add(45 * time.Second)
+	status, env := promGet(t, srv.URL+"/"+promTenant+"/api/v1/query?query=up&time="+unixStr(end))
+	if status != http.StatusOK || env.Status != "success" {
+		t.Fatalf("replica PromQL status=%d env=%+v (must skip duckdb without metrics)", status, env)
+	}
+	if len(promQLVectorValues(t, env)) == 0 {
+		t.Fatal("replica PromQL returned no series; a missing metrics table must not empty the view")
+	}
+}
+
+func TestWriterPromQLSkipsDuckDBWithoutMetricsTable(t *testing.T) {
+	dataDir := t.TempDir()
+	start := time.Unix(1_700_000_000, 0).UTC()
+	eng := engine.New(engine.Config{DataDir: dataDir, HotWindow: time.Hour}, func() time.Time { return start })
+	t.Cleanup(func() { _ = eng.Close() })
+
+	path := testparquet.WriteWindow(t, t.TempDir(), "w.parquet", []testparquet.Row{
+		{Name: "up", Labels: `job="api"`, Value: 1, TimestampMs: start.UnixMilli()},
+	})
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Ingest(liveHotTenant, f); err != nil {
+		_ = f.Close()
+		t.Fatalf("ingest: %v", err)
+	}
+	_ = f.Close()
+
+	plantDuckDBWithoutMetrics(t, dataDir, liveHotTenant, start)
+	plantStaleMetricsManifest(t, dataDir, liveHotTenant, start, "tiers/L0/no-metrics.duckdb")
+
+	srv := writerPromQLServer(t, dataDir, eng)
+	status, env := promGet(t, srv.URL+"/"+liveHotTenant+"/api/v1/query?query=up&time="+unixStr(start))
+	if status != http.StatusOK || env.Status != "success" {
+		t.Fatalf("writer PromQL status=%d env=%+v (must skip duckdb without metrics)", status, env)
+	}
+	vals := promQLVectorValues(t, env)
+	if len(vals) != 1 || vals[0] != "1" {
+		t.Fatalf("writer PromQL values=%v want [1] from live hot despite a logs-only duckdb sibling", vals)
+	}
+}
+
+func plantDuckDBWithoutMetrics(t *testing.T, dataDir, tenant string, ts time.Time) {
+	t.Helper()
+	path := filepath.Join(dataDir, tenant, "tiers", "L0", "no-metrics.duckdb")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	q := fmt.Sprintf(`
+		ATTACH '%s' AS exp (STORAGE_VERSION '%s');
+		CREATE TABLE exp.logs AS SELECT TIMESTAMP '%s' AS ts, 'hello' AS message;
+		CHECKPOINT exp;
+		DETACH exp;
+	`, filepath.ToSlash(path), segformat.DefaultStorageVersion, ts.UTC().Format("2006-01-02 15:04:05"))
+	connector, err := duckdb.NewConnector("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connector.Close() }()
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func plantStaleMetricsManifest(t *testing.T, dataDir, tenant string, ts time.Time, rels ...string) {
+	t.Helper()
+	files := make([]metricsmeta.ManifestFile, 0, len(rels))
+	for _, rel := range rels {
+		files = append(files, metricsmeta.ManifestFile{
+			Path:    rel,
+			MinTsNs: ts.UnixNano(),
+			MaxTsNs: ts.Add(time.Hour).UnixNano(),
+		})
+	}
+	if err := metricsmeta.WriteManifest(dataDir, tenant, metricsmeta.Manifest{Version: 0, Files: files}); err != nil {
+		t.Fatal(err)
 	}
 }

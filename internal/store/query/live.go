@@ -67,12 +67,12 @@ func liveMetricsUnionSQL(ctx context.Context, conn *sql.Conn, tenantRoot string,
 			ext := filepath.Ext(s.Path)
 			if ext == ".duckdb" || segformat.IsDuckDB(s.Path) {
 				alias := fmt.Sprintf("live_seg_%d", i)
-				q := fmt.Sprintf("ATTACH '%s' AS %s (READ_ONLY)", layout.ToSlash(s.Path), alias)
-				if _, err := conn.ExecContext(ctx, q); err != nil {
-					msg := strings.ToLower(err.Error())
-					if !strings.Contains(msg, "already") {
-						return "", fmt.Errorf("query: attach %s: %w", s.Path, err)
-					}
+				ok, err := attachDuckDBMetricsTable(ctx, conn, s.Path, alias)
+				if err != nil {
+					return "", err
+				}
+				if !ok {
+					continue
 				}
 				parts = append(parts, fmt.Sprintf(
 					`SELECT "__name__", labels, value, timestamp_ms, ts FROM %s.%s`,
