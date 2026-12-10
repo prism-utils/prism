@@ -1,6 +1,6 @@
 # Spec: Writer PromQL reads live hot (no request-path COPY)
 
-Status: IN_REVIEW
+Status: ALL_OK
 
 - **Slug / branch:** `cursor/unified-query-billing-mat-a2e2`
 - **Owner phase:** developer
@@ -68,15 +68,11 @@ without copying the hot buffer first.
 
 ## 6. Mandatory review gates
 
-- [ ] **Gate 1 — Follows the guidelines** (CONTRIBUTING.md + DESIGN.md)
-  CONTRIBUTING §5 forbids landing code that leaves DESIGN.md untrue: PromQL/SQL/`hot_only` ADRs still describe request-path snapshot export / sandbox-only reads.
+- [x] **Gate 1 — Follows the guidelines** (CONTRIBUTING.md + DESIGN.md)
 - [x] **Gate 2 — Tests cover edge cases** (TESTING.md: failure paths, boundaries, empty/oversized, cancellation, Validate rejection)
-- [ ] **Gate 3 — Docs & comments match the task and the delivered code** (no drift)
-  DESIGN.md (export-fresh-snapshot, same sandbox view, hot_only=snapshot); STORE.md Auto-hot; `sql_test.go` “flushes a fresh hot snapshot”; `ExportHotSnapshotIfStale` still called “the query-path export”.
-- [ ] **Gate 4 — Comments are atomic** — none reference another code location (CONTRIBUTING.md §3.8)
-  `engine.go` `flushing` field comment names `flushTenant`; describe the lock/COPY window without a function name.
-- [ ] Full docs/REVIEW.md checklist passes
-  REVIEW.md red flag: behavior change leaves DESIGN.md describing something untrue. Fix Gate 1/3/4 plus STORE.md Auto-hot.
+- [x] **Gate 3 — Docs & comments match the task and the delivered code** (no drift)
+- [x] **Gate 4 — Comments are atomic** — none reference another code location (CONTRIBUTING.md §3.8)
+- [x] Full docs/REVIEW.md checklist passes
 
 ## 7. Reviewer notes
 
@@ -86,4 +82,4 @@ Passed: `test:` (`abe1e0b`) before `feat:` (`0c89043`); writer PromQL/`GET /quer
 
 Failed: DESIGN.md + STORE.md Auto-hot/`QUERY_HOT_ONLY` + stale comments (Gate 1/3); `flushing` comment names `flushTenant` (Gate 4).
 
-Developer follow-up: STORE.md `QUERY_HOT_ONLY`/Auto-hot, CONFIG.md, MEMORY.md, DESIGN.md PromQL/SQL/`hot_only` ADRs, `sql_test.go` writer `/sql` comment, snapshot freshness comment, and `flushing` lock/COPY window comment (no function name). Status `IN_REVIEW`; gates left for the reviewer.
+Second review (`d2b28e4`): STORE.md `QUERY_HOT_ONLY`/Auto-hot, CONFIG.md, MEMORY.md, and DESIGN.md PromQL/SQL/`hot_only` ADRs now split writer live tables vs replica ticker snapshot. `sql_test.go` and `ExportHotSnapshotIfStale` comments no longer describe request-path COPY. `flushing` comment describes the lock/COPY window without a function name. Gates 1/3/4 + REVIEW.md docs/comments pass. Status `ALL_OK`.
