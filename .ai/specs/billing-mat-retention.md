@@ -1,9 +1,9 @@
 # Spec: ns_billing_5m materialize + 365d retention
 
-Status: IN_REVIEW
+Status: ALL_OK
 
 - **Slug / branch:** `cursor/billing-mat-1y-a2e2`
-- **Owner phase:** reviewer
+- **Owner phase:** orchestrator
 - **Depends on:** `unified-query-live-hot` (#204, on main)
 
 ## 1. Task
@@ -53,17 +53,17 @@ flush-time L0) materializations. Raw `RETENTION_DAYS` stays 7. New
 
 - [x] **Gate 1 — Follows the guidelines**
 - [x] **Gate 2 — Tests cover edge cases**
-- [ ] **Gate 3 — Docs & comments match**
-  - DESIGN.md § "Merge-time materializations (2026-08)" still says SQL runs after merge dest rename only, with "extra COPY per configured name per merge"; update that ADR (trigger + consequences) so flush L0 and `MATERIALIZATION_RETENTION_DAYS` match STORE.md and the code.
+- [x] **Gate 3 — Docs & comments match**
 - [x] **Gate 4 — Comments are atomic**
-- [ ] Full docs/REVIEW.md checklist passes
-  - "DESIGN.md / PLAN.md updated if behavior or topology changed" fails for the same ADR drift; other REVIEW.md items hold.
+- [x] Full docs/REVIEW.md checklist passes
 
 ## 7. Reviewer notes
 
-**Verdict: CHANGES_REQUESTED** (2026-12-10). REQUEST CHANGES.
+**Verdict: ALL_OK** (2026-12-10, re-review). APPROVE.
 
-Independent Phase 2 review of `5fca88e` → `84c7a74` vs `origin/main` (HEAD current; no commits behind).
+Previous CHANGES_REQUESTED: DESIGN.md ADR was merge-dest-only. `e748a06 docs(store): flush L0 and 365d mat retention in DESIGN ADR` updates Decision (flush L0 + `MATERIALIZATION_RETENTION_DAYS` / `MAX(bucket)`) and Consequences (COPY per merge dest and per flush L0; write-then-compact; skip missing/unreadable/NULL max). STORE.md / CONFIG.md already matched. Gate 3 and the REVIEW.md DESIGN.md item now hold.
+
+Independent Phase 2 review of `5fca88e` → `e748a06` vs `origin/main` (HEAD current; no commits behind).
 
 **TDD:** `5fca88e test(store): …` precedes `84c7a74 feat(store): …`. Test commit adds the `serverConfig` field so loadConfig tests compile (default-365 case is red until feat wires `envInt`); not a missing test-first history.
 
@@ -73,7 +73,7 @@ Independent Phase 2 review of `5fca88e` → `84c7a74` vs `origin/main` (HEAD cur
 
 **Gate 2:** failure/skip paths above; ephemeral busy (`TestRunBusyWhenEphemeralSlotHeld`); config default 365 + env 180. No `time.Sleep`. `<= 0` clamp is implemented in `NewRunner`/`envInt` and documented; not a blocking gap.
 
-**Gate 3 / checklist:** CONFIG.md + STORE.md match the task. DESIGN.md does not — blocking, see unchecked items.
+**Gate 3 / checklist:** CONFIG.md, STORE.md, and DESIGN.md ADR now agree (flush L0 + `MATERIALIZATION_RETENTION_DAYS`).
 
 **Gate 4:** new comments describe local intent (flush hook, MAX(bucket) clock, skip-on-stat-error). No file/package/symbol pointers.
 
@@ -82,3 +82,4 @@ Independent Phase 2 review of `5fca88e` → `84c7a74` vs `origin/main` (HEAD cur
 - `make test`: `go test -race -tags duckdb_arrow ./...` ok.
 - Uncached `-count=1`: `cmd/prism-store`, `internal/store/{lifecycle,materialize,query,engine}` all ok.
 - `make full-tests` not run (acceptance is `make lint test`; I/O is `t.TempDir` unit coverage).
+- Re-review: docs-only ADR fix; no product-code change since the green lint/test run.
