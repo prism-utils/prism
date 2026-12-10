@@ -11,11 +11,15 @@ Standalone reference for sizing and limiting memory on `prism-store` data nodes
 `prism-store` does **not** share one DuckDB memory pool across tenants or
 requests. Each tenant gets a **separate on-disk DuckDB** at
 `<DATA_DIR>/<tenant>/engine.duckdb`, opened on demand and cached in an LRU
-bounded by `MAX_OPEN_TENANTS` (default `32`). Each engine connection uses
-`SetMaxOpenConns(1)` — one DuckDB instance per open tenant handle.
+bounded by `MAX_OPEN_TENANTS` (default `32`). Each tenant opens **three** `sql.DB` handles on **one** Connector (ingest,
+snapshot/L0 COPY, query), each `SetMaxOpenConns(1)`. That is in-process
+multi-connection, not a second DuckDB instance.
 
-Every `POST /{ns}/sql` request opens an additional **ephemeral in-memory**
-DuckDB sandbox (`:memory:`) that is discarded when the request completes.
+Writer PromQL uses the query handle (no extra `:memory:` instance). Every
+`POST /{ns}/sql` request may open an additional **ephemeral in-memory**
+DuckDB sandbox (`:memory:`) that is discarded when the request completes
+(replica always; writer prefers ATTACH of `engine.duckdb` READ_ONLY into that
+sandbox).
 
 `DUCKDB_MEMORY_LIMIT` is a **shared budget**, not a per-instance cap. The
 tenant engine gets two thirds; one extra instance (`/sql` sandbox, COUNT
@@ -61,7 +65,7 @@ DISTINCT or `/sql` sandbox cannot inherit host RAM.
 |---|---|
 | Scans, filters, `COUNT`, `LIKE` | ~constant (streamed row-groups) |
 | `GROUP BY`, `DISTINCT`, `JOIN` | ~cardinality (hash tables) |
-| `ORDER BY`, large result sets | ~rows (engine and PromQL sandbox can spill; `/sql` cannot) |
+| `ORDER BY`, large result sets | ~rows (engine and replica PromQL sandbox can spill; writer PromQL uses the query handle, no extra instance; `/sql` cannot) |
 
 Peak working set often scales with **`DUCKDB_THREADS`** (parallel operators).
 
@@ -75,13 +79,14 @@ True overflow surfaces as a **catchable query error**, not a process crash.
 | Instance | Temp directory | On limit exceeded |
 |---|---|---|
 | `/sql` sandbox | `max_temp_directory_size='0B'` | **Fail-fast** — query errors immediately; bounded, predictable |
-| PromQL sandbox (`/query`, `/query_range`) | `max_temp_directory_size` = sandbox `memory_limit` | **Bounded spill** — `ORDER BY` of a pruned selector can finish |
+| Writer PromQL (query handle) | Tenant engine temp dir | **No extra instance** — SELECT live hot on the query `sql.DB` |
+| Replica PromQL sandbox | `max_temp_directory_size` = sandbox `memory_limit` | **Bounded spill** — `ORDER BY` of a pruned selector can finish |
 | Tenant engine | Default temp dir | **Can spill** to disk under the tenant root |
 
 Ad-hoc `/sql` stays at `0B` so untrusted SQL cannot grow unbounded via spill.
-PromQL is a controlled `SELECT` with label matchers pushed into DuckDB; it may
-spill up to the sandbox memory cap. The tenant engine keeps spill as a safety
-valve.
+Writer PromQL is a controlled `SELECT` on the query handle (no extra instance).
+Replica PromQL may spill up to the sandbox memory cap. The tenant engine keeps
+spill as a safety valve.
 
 ---
 

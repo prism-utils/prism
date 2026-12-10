@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -111,9 +112,9 @@ func (h *promQLHandler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// withSandbox validates the tenant, opens the hardened per-request DuckDB
-// sandbox, and invokes fn with a storage.Queryable over the tenant metrics view.
-// It centralizes the tenant/isolation/hot-only flow shared by every endpoint.
+// withSandbox validates the tenant and invokes fn with a storage.Queryable over
+// the tenant metrics view. Writers SELECT live hot tables on the query handle;
+// replicas open a pinned snapshot sandbox and never open the tenant engine file.
 func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, q storage.Queryable) (any, *apiError)) {
 	ns := r.PathValue("ns")
 	if !storeingest.ValidateTenant(ns) {
@@ -140,21 +141,6 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		return
 	}
 
-	// A writer refreshes hot/current.* when the last COPY is older than the
-	// snapshot ticker; a read-only replica never writes here.
-	if h.cfg.RunJobs && h.eng != nil && !h.eng.SnapshotInFlight(ns) {
-		//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to the sandbox query below.
-		if err := h.eng.ExportHotSnapshotIfStale(ns); err != nil {
-			h.logger.Error("promql hot snapshot", "ns", ns, "err", err)
-			h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
-			return
-		}
-		if err := ctx.Err(); err != nil {
-			h.writeError(w, execError(err))
-			return
-		}
-	}
-
 	// hot_only can only tighten scope: a request may force the hot snapshot, but
 	// cannot widen a store that is already globally hot-only.
 	openStart, openEnd := promQLOpenWindow(r, h.cfg.LookbackDelta)
@@ -163,7 +149,14 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		Start:     openStart,
 		End:       openEnd,
 		HotWindow: h.cfg.HotWindow,
+		ColdDir:   h.cfg.ColdDir,
 	}
+
+	if h.cfg.RunJobs && h.eng != nil {
+		h.withLiveQuery(w, ctx, ns, absRoot, opts, fn)
+		return
+	}
+
 	conn, cleanup, err := prepareMetricsSandbox(ctx, absRoot, opts, sandboxLimits{
 		MemoryLimit:    h.cfg.MemoryLimit,
 		Threads:        h.cfg.Threads,
@@ -192,6 +185,51 @@ func (h *promQLHandler) withSandbox(w http.ResponseWriter, r *http.Request, fn f
 		return
 	}
 	h.writeSuccess(w, data)
+}
+
+func (h *promQLHandler) withLiveQuery(w http.ResponseWriter, ctx context.Context, ns, absRoot string, opts *metricsOpenOpts, fn func(ctx context.Context, q storage.Queryable) (any, *apiError)) {
+	var payload any
+	var apiErr *apiError
+	//nolint:contextcheck // query handle open uses engine-internal context; request ctx applies to Conn below.
+	err := h.eng.WithQuery(ns, func(db *sql.DB) error {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if err := bindLiveMetricsView(ctx, conn, absRoot, opts); err != nil {
+			return err
+		}
+		q := &sandboxQueryable{conn: conn, view: sandboxMetricsView, maxSamples: h.cfg.MaxSamples}
+		data, aerr := fn(ctx, q)
+		if aerr != nil {
+			if engine.IsCatalogConflict(errors.New(aerr.msg)) {
+				return errors.New(aerr.msg)
+			}
+			apiErr = aerr
+			return nil
+		}
+		payload = data
+		return nil
+	})
+	if apiErr != nil {
+		if err := ctx.Err(); err != nil {
+			h.writeError(w, execError(err))
+			return
+		}
+		h.writeError(w, apiErr)
+		return
+	}
+	if err != nil {
+		if apiErr := execErrorIfCtx(ctx, err); apiErr != nil {
+			h.writeError(w, apiErr)
+			return
+		}
+		h.logger.Error("promql live query", "ns", ns, "err", err)
+		h.writeError(w, &apiError{status: http.StatusInternalServerError, typ: errTypeInternal, msg: "query failed"})
+		return
+	}
+	h.writeSuccess(w, payload)
 }
 
 func (h *promQLHandler) handleInstant(w http.ResponseWriter, r *http.Request) {

@@ -36,7 +36,7 @@ func bindAlertEventsView(ctx context.Context, conn *sql.Conn, tenantRoot, coldDi
 		body = strings.Join(parts, " UNION ALL ")
 	}
 	//nolint:gosec // G202: view name is a package constant; body is listing-built SQL.
-	q := "CREATE VIEW " + sandboxAlertEventsView + " AS " + body
+	q := "CREATE OR REPLACE VIEW " + sandboxAlertEventsView + " AS " + body
 	if _, err := conn.ExecContext(ctx, q); err != nil {
 		return fmt.Errorf("create %s view: %w", sandboxAlertEventsView, err)
 	}

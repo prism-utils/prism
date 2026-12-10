@@ -23,7 +23,7 @@ segments, materializes rollups, and exposes read-only query endpoints.
 |---|---|
 | **Ingest** | HTTP `POST /{ns}/ingest/{artifact}` (Parquet windows) and optional Arrow Flight `DoPut` when `FLIGHT_ADDR` is set — shared validation chain, lands in `hot_current`. |
 | **Hot window** | Time-bounded ingest buffer (`HOT_WINDOW_*`); rolled to `hot_prev`, flushed to L0 on schedule (`FLUSH_TICK_SECONDS`) reconstructed from on-disk hot rows (survives restart), or opportunistically on ingest. |
-| **Hot snapshot** | Near-real-time export of `hot_current` to `hot/current.parquet` or `hot/current.duckdb` (`HOT_SEGMENT_FORMAT`, default `parquet`; ticker every `HOT_SNAPSHOT_SECONDS`; writer PromQL/`/sql` reuse a snapshot younger than that window). |
+| **Hot snapshot** | Ticker export of `hot_current` to `hot/current.parquet` or `hot/current.duckdb` (`HOT_SEGMENT_FORMAT`, default `parquet`; every `HOT_SNAPSHOT_SECONDS`). Writer PromQL/`GET /query` SELECT live hot tables; replicas pin this file. Request-path COPY is forbidden on the writer. |
 | **Tiered storage** | Immutable Parquet segments `L0`…`L{n}` (`MAX_TIER`); Lucene-style merge compaction when `SEGMENTS_PER_TIER` reached. |
 | **Merges** | Background tier merges (`MERGE_TICK_SECONDS`); honors `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT`. |
 | **Rollups** | Downsampled Parquet under `rollups/{step}/` after L1+ merges (`ROLLUP_STEPS`); same DuckDB caps as merges. PromQL/`/sql` do not read them. |
@@ -547,9 +547,9 @@ Schema: `("__name__" VARCHAR, labels VARCHAR, value DOUBLE, timestamp_ms BIGINT,
 
 `FlushDue` walks on-disk tenant directories that contain `engine.duckdb`, reconstructs a missing deadline from hot rows, then flushes tenants whose `clock ≥ scheduled` (ingest past the deadline does the same opportunistically):
 
-1. `DROP hot_prev` → `RENAME hot_current → hot_prev` → recreate empty `hot_current`
+1. Exclusive lock: `DROP hot_prev` → `RENAME hot_current → hot_prev` → recreate empty `hot_current`
 2. If `hot_prev` is empty: drop it and clear the schedule (no L0 file)
-3. Else: `COPY (SELECT * FROM hot_prev ORDER BY ts) TO tiers/L0/<unixNano>.parquet` via temp file + atomic rename, then drop `hot_prev` and clear the schedule
+3. Else: unlocked `COPY` of `hot_prev` to `tiers/L0/<unixNano>.*` on the snapshot handle (ingest and query connections stay free), then exclusive `DROP hot_prev`, then catalog sync. Query retries catalog/transaction conflicts from the rename.
 
 Multiple ingests within one hot window accumulate in `hot_current` and produce a **single** L0 segment on flush.
 
@@ -567,24 +567,32 @@ when expired rows were dropped and some rows stay. Crash temps and query pins
 under `hot/` are scratch: the retention tick (and boot when jobs run) deletes
 them after a short grace; in-flight files younger than that grace stay.
 
-The query sandbox pins `hot/current.parquet` and `hot/current.duckdb` to a unique
-sibling (`hot/.read-*`) for the request lifetime (hardlink; copy if the pin
-directory is a different filesystem). View and ATTACH SQL use the pin, so an
-overlapping export cannot mix a parquet footer's byte ranges with a newly
-published file. Pins are unlinked when the sandbox connection closes. A
-read-only replica mount cannot create a sibling under `hot/`, so the pin is
-copied into a private temporary directory that the sandbox also allows.
+A **writer** (`RUN_JOBS=true`) PromQL and structured `GET /query` SELECT live
+`hot_current` / `hot_prev` union overlapping `tiers/L*` on a dedicated query
+handle (same Connector as ingest, `MaxOpenConns=1`). They never call
+`ExportHotSnapshot` / `ExportHotSnapshotIfStale` and never union `hot/current.*`
+with live tables (that would double-count). Writer `/sql` prefers a `:memory:`
+sandbox that ATTACHes `engine.duckdb` READ_ONLY; if that attach fails it runs
+SELECT-only SQL on the query handle. `/sql` cannot mutate `hot_current` /
+`hot_prev`.
+
+A **replica** (`RUN_JOBS=false`) PromQL/`/sql`/`GET /query` stay on the ticker
+snapshot file sandbox (pin `hot/current.*` + overlapping L*) and never open
+`engine.duckdb`. The sandbox pins `hot/current.parquet` and `hot/current.duckdb`
+to a unique sibling (`hot/.read-*`) for the request lifetime (hardlink; copy if
+the pin directory is a different filesystem). A read-only replica mount cannot
+create a sibling under `hot/`, so the pin is copied into a private temporary
+directory that the sandbox also allows. Replica freshness lags live ingest by
+up to `HOT_SNAPSHOT_SECONDS`.
 
 A Grafana plugin that `read_parquet`s the published `current.parquet` path
 can still race with export; that glob path is unsupported. Metrics dashboards
-use PromQL, which goes through the sandbox pin.
+use PromQL (writer: live tables; replica: sandbox pin).
 
 Exports for one tenant are serialized. Overlapping callers share one in-flight
 COPY (`ATTACH` of the same file/alias twice on a connection is a DuckDB error).
-The snapshot ticker always rewrites `hot/current.*`. PromQL and `/sql` on a
-writer skip that COPY when the last successful export for the tenant is still
-younger than `HOT_SNAPSHOT_SECONDS`, so a dashboard or billing fan-out does not
-clone `hot_current` once per panel. A read-only replica never exports.
+The snapshot ticker always rewrites `hot/current.*`. A read-only replica never
+exports.
 
 Metrics flush→L0 and parquet-source tier merges emit `.parquet` or `.duckdb`
 according to `MERGE_SEGMENT_FORMAT` (default `parquet`). DuckDB-source packs stay
@@ -783,9 +791,10 @@ Per-tenant `.metering.json` tracks cumulative `compactionCpuSeconds` (JSON field
 
 ## Query (`internal/store/query`)
 
-Read-only time-range queries over the unified hot + tier + rollup view. Queries
-execute under `engine.WithRead` (shared read lock) so reads never observe the
-hot table mid-flush.
+Read-only time-range queries over the unified hot + tier + rollup view. Writer
+queries execute under `engine.WithQuery` (dedicated query handle; ingest lock is
+not held across L0 COPY). Replica queries stay file-only and never open
+`engine.duckdb`. Catalog conflicts from a concurrent flush rename are retried.
 
 ### HTTP
 
@@ -809,19 +818,23 @@ hot table mid-flush.
 The optional `sql` field appears only when `E2E_EXPOSE_QUERY_SQL=1` (regression
 guards; not for production).
 
-When `QUERY_HOT_ONLY=true`, the union includes only parts (1)–(2) below; tier
-and rollup Parquet reads are skipped for lower latency on freshness-only
-queries. The same flag also constrains the **SQL API sandbox** (`POST /{tenant}/sql`):
-the `metrics` view unions only the hot snapshot and skips `tiers/L*`. A request
+When `QUERY_HOT_ONLY=true`, the union includes only live hot on a **writer**
+(`hot_current`/`hot_prev`) or the ticker snapshot on a **replica**
+(`hot/current.*`); tier and rollup Parquet reads are skipped for lower latency
+on freshness-only queries. The same flag also constrains the **SQL API**
+(`POST /{tenant}/sql`): writer `metrics` is live hot tables only; replica
+`metrics` unions only the ticker snapshot and skips `tiers/L*`. A request
 `hot_only=true` can only **tighten** (never widen a process that is already
 hot-only). `hot_only=false` still time-prunes overlapping files.
 
-**Auto-hot:** when the query `[start, end)` sits entirely inside the hot
-snapshot’s actual `[min_ts, max_ts]` (parquet/DuckDB stats or the metrics
-manifest), PromQL/`/sql`/`/query` open only that snapshot even without
-`hot_only`. Coverage comes from the **file**, not the reader’s `HOT_WINDOW_*`
-(a replica often has an unused 24h env while the writer flushes every 10m).
-`HOT_WINDOW_*` is a fallback only when stats are missing.
+**Auto-hot:** when the query `[start, end)` sits entirely inside hot coverage,
+overlapping L* is skipped even without `hot_only`. Writer PromQL and
+`GET /query` SELECT live `hot_current`/`hot_prev` and never open
+`hot/current.*`. Replica PromQL/`/sql`/`GET /query` read the ticker snapshot
+sandbox (`hot/current.*` stats or the metrics manifest). Coverage comes from
+live tables (writer) or the **file** (replica), not the reader’s
+`HOT_WINDOW_*` (a replica often has an unused 24h env while the writer flushes
+every 10m). `HOT_WINDOW_*` is a fallback only when stats are missing.
 
 **Open-set prune:** PromQL, `/sql` (when `start`/`end` are supplied), and
 structured `/query` never `open()` a metrics file whose `[min_ts, max_ts]`
@@ -1009,11 +1022,13 @@ When summary windows are present (`count` column), prefer
 `SUM(COALESCE(count, 1))` so each raw row counts as 1 and summary rows use
 their group count.
 
-The `metrics` relation is built from the tenant's **`hot/current.parquet`** (or
-`.duckdb`) snapshot plus **overlapping** live `tiers/L*` files when
-`QUERY_HOT_ONLY` is off. Directory-wide globs are not used. Auto-hot (query
-range inside snapshot coverage) and request `hot_only` restrict the view to the
-snapshot. Grafana must not glob those files; it calls this `/sql` sandbox.
+On a **writer**, the `metrics` relation is live `hot_current` ∪ `hot_prev` ∪
+**overlapping** `tiers/L*` (`QUERY_HOT_ONLY` skips L*). `hot/current.*` is not
+in that union. On a **replica**, `metrics` is the pinned ticker snapshot plus
+overlapping L* when `QUERY_HOT_ONLY` is off. Directory-wide globs are not used.
+Auto-hot (query range inside snapshot coverage) and request `hot_only` restrict
+the replica view to the snapshot. Grafana must not glob those files; it calls
+this `/sql` sandbox.
 
 ### Sandbox guarantees
 
@@ -1025,8 +1040,8 @@ order; **`lock_configuration=true` last**). Bundled DuckDB is **≥1.2** via
 2. `SET max_temp_directory_size='0B'` on `/sql`; PromQL sets this to the sandbox `memory_limit` so `ORDER BY` can spill
 3. `LOAD parquet`
 4. `SET allowed_directories=['<abs tenantRoot>']` — required read boundary
-5. `CREATE VIEW metrics AS …` — lazy union over a pinned hot snapshot inode + tier parquet
-   (zero-copy; no materialization)
+5. `CREATE VIEW metrics AS …` — replica: lazy union over a pinned hot snapshot inode + tier parquet
+   (zero-copy; no materialization). Writer PromQL uses the query handle instead of this extra instance.
 6. `SET enable_external_access=false` + extension hardening knobs
 7. `SET lock_configuration=true`
 
@@ -1099,9 +1114,11 @@ Prometheus-compatible **read** API over a single tenant's metrics, so any
 Prometheus exporter (scraped by the `prism` agent) can be queried with PromQL and
 consumed by Grafana's Prometheus datasource or any PromQL client. It embeds the
 canonical `github.com/prometheus/prometheus/promql` engine over a DuckDB-backed
-`storage.Queryable` that reads the **same per-request sandbox `metrics` view** as
-`/sql` (identical tenant isolation, hot-only, and DuckDB caps). It is **read-only
-and additive**: no ingest, agent, or output-contract change.
+`storage.Queryable`. On a **writer** that queryable SELECTs live `hot_current` /
+`hot_prev` ∪ overlapping L* on the tenant query handle (no extra DuckDB instance,
+no request-path snapshot COPY). On a **replica** it reads the **same per-request
+sandbox `metrics` view** as `/sql` (pinned ticker snapshot, never `engine.duckdb`).
+It is **read-only and additive**: no ingest, agent, or output-contract change.
 
 `cmd/prism-alert` is the in-repo consumer of this API: a per-tenant PromQL ruler
 that evaluates alerting rules against `/{ns}/api/v1/query` and posts
@@ -1122,17 +1139,18 @@ values` honor the Prometheus `limit` result cap (early-stop, so the response
 stays bounded by `limit` rather than tenant cardinality).
 
 **`hot_only` extension** — any endpoint accepts an optional `hot_only` param
-(`true`/`1`/`yes`/`on`). It restricts that single request to the hot snapshot,
-skipping cold Parquet tiers. It can only **tighten** scope: on a store already
+(`true`/`1`/`yes`/`on`). It restricts that single request to live hot tables
+(writer) or the hot snapshot (replica), skipping cold Parquet tiers. It can only **tighten** scope: on a store already
 running with `QUERY_HOT_ONLY=true` the param is a no-op (a request can never
 widen back to the tiers). `prism-alert` sets it on every evaluation so recurring
 rules stay cheap and never touch cold storage (see [`ALERTING.md`](ALERTING.md)).
 
-PromQL also **time-prunes** the sandbox open set: files whose catalog min/max
-miss `[start, end)` are not opened. Instant/range windows are expanded by
+PromQL also **time-prunes** overlapping L* files whose catalog min/max miss
+`[start, end)`. Instant/range windows are expanded by
 `PROMQL_LOOKBACK_DELTA_SECONDS` and by the expression’s longest range/subquery
-selector (so `rate(x[5m])` still sees enough samples). When the expanded window
-sits inside hot-snapshot coverage, only the snapshot is opened (auto-hot).
+selector (so `rate(x[5m])` still sees enough samples). A replica whose expanded
+window sits inside snapshot coverage opens only that snapshot (auto-hot). A
+writer always reads live hot tables and skips `hot/current.*`.
 
 Responses use the exact Prometheus envelope: `{"status":"success","data":{"resultType":"vector|matrix|scalar|string","result":…}}`;
 errors are `{"status":"error","errorType":"…","error":"…"}`.
@@ -1157,9 +1175,10 @@ errors are `{"status":"error","errorType":"…","error":"…"}`.
   applies the remaining matchers in Go. `series`/`labels` endpoints read only
   distinct `(name, labels)` pairs, so they stay bounded by series cardinality.
 - **Bounds:** `PROMQL_MAX_SAMPLES` (default 50,000,000, mirrors Prometheus
-  `--query.max-samples`) caps samples per query; `QUERY_HOT_ONLY` restricts to the
-  hot snapshot; the shared read queue (on by default) also gates PromQL. Rollup
-  projections are intentionally excluded (they drop labels).
+  `--query.max-samples`) caps samples per query; `QUERY_HOT_ONLY` restricts to
+  live hot tables on a writer and the ticker snapshot on a replica; the shared
+  read queue (on by default) also gates PromQL. Rollup projections are
+  intentionally excluded (they drop labels).
 
 ### Auth, cluster, gating
 

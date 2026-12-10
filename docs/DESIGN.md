@@ -641,11 +641,15 @@ admin remain on client/standalone nodes only until a later federation slice.
 
 **Decision:** Grafana PromQL/`/sql`/`/query` execute on the shared store process
 (standalone or `RUN_JOBS=false` replica). They are **not** proxied to tenant
-`prism-cache`. `hot_only` means “this process opens only the hot snapshot,” not
+`prism-cache`. Writer PromQL and `GET /query` SELECT live `hot_current` /
+`hot_prev` (plus overlapping L* unless `hot_only`). Replica PromQL/`/sql` /
+`GET /query` read the ticker `hot/current.*` sandbox and never open
+`engine.duckdb`. There is no request-path snapshot export. `hot_only` means
+live hot tables only (writer) or the ticker snapshot only (replica), not
 “tenant does hot / shared does cold.” Metrics planners skip files whose
 `[min_ts, max_ts]` cannot overlap the query window (Iceberg-style manifest
-min/max skip; same overlap test as logs). Auto-hot uses the snapshot’s actual
-min/max, not the reader’s `HOT_WINDOW_*`.
+min/max skip; same overlap test as logs). Replica auto-hot uses the snapshot’s
+actual min/max, not the reader’s `HOT_WINDOW_*`.
 
 **References:** Apache Iceberg scan planning —
 https://iceberg.apache.org/docs/latest/performance/
@@ -676,11 +680,14 @@ keeps `AUTH_MODE`. Policy is read-only (mounted file); no API mutates bindings.
 ### Arbitrary read-only SQL API — tenant sandbox (2026-07)
 
 **Decision:** `POST /{ns}/sql` executes untrusted read-only SQL in a per-request
-in-memory DuckDB sandbox: export fresh hot snapshot, expose `metrics` as a lazy
-**VIEW** over tenant hot/tier segments — Parquet via `read_parquet`, `.duckdb`
-via read-only ATTACH (`allowed_directories=[tenantRoot]` enforced on DuckDB
-≥1.2) — then apply DuckDB hardening (`enable_external_access=false`, extension
-knobs, `lock_configuration=true`). Mixed trees during format flips are supported.
+in-memory DuckDB sandbox. A writer prefers ATTACH of `engine.duckdb` READ_ONLY
+into that sandbox (fallback: SELECT-only on the query handle) and exposes
+`metrics` as live `hot_current` ∪ `hot_prev` ∪ overlapping L*. A replica pins
+the ticker snapshot and overlapping L* and never opens `engine.duckdb`. Neither
+path exports a snapshot on the request. Mixed trees during format flips are
+supported (Parquet via `read_parquet`, `.duckdb` via read-only ATTACH;
+`allowed_directories=[tenantRoot]` on DuckDB ≥1.2), then DuckDB hardening
+(`enable_external_access=false`, extension knobs, `lock_configuration=true`).
 RBAC action `query`; same admin plane and cluster routing as structured query.
 
 **References:** DuckDB Securing guide —
@@ -689,7 +696,8 @@ OWASP API1 BOLA —
 https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/ .
 
 **Consequences:** Store-only surface (`internal/store/query`, `cmd/prism-store`);
-agent binary unchanged. One snapshot + sandbox per SQL request; bounded by
+agent binary unchanged. Writer: ATTACH or query handle per SQL request, no COPY.
+Replica: one snapshot pin + sandbox per SQL request. Bounded by
 `SQL_API_MAX_ROWS`, `SQL_API_TIMEOUT_SECONDS`, and `DUCKDB_MEMORY_LIMIT`.
 
 ### Arrow IPC streaming for POST /{ns}/sql (2026-07)
@@ -726,15 +734,19 @@ See [`MEMORY.md`](MEMORY.md) and [`CONFIG.md`](CONFIG.md) §14.
 **Decision:** serve the Prometheus HTTP read API
 (`/{ns}/api/v1/{query,query_range,series,labels,label/<name>/values}`) by
 embedding the canonical `github.com/prometheus/prometheus/promql` engine over a
-DuckDB-backed `storage.Queryable`. The adapter reads the **same per-request
-sandbox `metrics` view** as `/sql`, pushes the `__name__` equality plus time
-bounds and an `ORDER BY "__name__", labels, ts` into DuckDB, streams the sorted
-cursor into series, and **parses the opaque `labels` text into a Prometheus label
-set at query time** — so there is **no data-model, schema, or output-contract
-change** and PromQL works over all existing Parquet. The stored ingest `ts` is
-the sample timestamp. Read-only and additive: RBAC action `query`, the `/sql`
-in-flight queue, `QUERY_HOT_ONLY`, and cluster routing are reused unchanged;
-registration is gated by `PROMQL_API_ENABLED` (default on) and is metrics-only.
+DuckDB-backed `storage.Queryable`. On a writer the adapter SELECTs live
+`hot_current`/`hot_prev` union overlapping L* on the query handle (same
+Connector as ingest, `MaxOpenConns=1`) — not a per-request snapshot. On a
+replica it reads the ticker snapshot sandbox `metrics` view. It pushes the
+`__name__` equality plus time bounds and an `ORDER BY "__name__", labels, ts`
+into DuckDB, streams the sorted cursor into series, and **parses the opaque
+`labels` text into a Prometheus label set at query time** — so there is **no
+data-model, schema, or output-contract change** and PromQL works over all
+existing Parquet. The stored ingest `ts` is the sample timestamp. Read-only and
+additive: RBAC action `query`, the `/sql` in-flight queue, `QUERY_HOT_ONLY`
+(live hot tables on a writer; ticker snapshot on a replica), and cluster
+routing are reused unchanged; registration is gated by `PROMQL_API_ENABLED`
+(default on) and is metrics-only.
 
 **References:** Prometheus PromQL engine (`EngineOpts.MaxSamples`) —
 https://github.com/prometheus/prometheus/blob/main/promql/engine.go ; Prometheus
@@ -744,7 +756,8 @@ https://prometheus.io/docs/prometheus/latest/querying/api/ .
 **Consequences:** `github.com/prometheus/prometheus` is added to `internal/store`
 only; the `cmd/prism` import graph stays free of it and the `CGO_ENABLED=0` agent
 build is unchanged (verified in CI). Memory is bounded by `PROMQL_MAX_SAMPLES`
-(mirrors Prometheus `--query.max-samples`), the shared DuckDB caps, and the
+(mirrors Prometheus `--query.max-samples`), the shared DuckDB caps, and live
+hot tables (writer query handle, no extra DuckDB instance) or the replica
 sandbox hot-only union. Rollup projections are excluded (they drop labels).
 Native histograms and PromQL write/rules/remote_write are out of scope.
 
