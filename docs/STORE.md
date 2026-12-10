@@ -32,7 +32,7 @@ segments, materializes rollups, and exposes read-only query endpoints.
 | **Structured query** | `GET /{ns}/query?start=&end=&step=` — union over hot + tiers + rollups; optional hot-only (`QUERY_HOT_ONLY`). |
 | **Arbitrary SQL** | `POST /{ns}/sql` — read-only SQL in a per-request sandbox; JSON (default) or Arrow IPC stream on the **same route** via `Accept`. |
 | **PromQL API** | `GET`/`POST /{ns}/api/v1/{query,query_range,series,labels,label/<name>/values}` — Prometheus-compatible read API over the tenant metrics view (`PROMQL_API_ENABLED`, default on). Metrics-only. |
-| **Loki logs API** | `GET`/`POST /{ns}/loki/api/v1/{query_range,labels,label/<name>/values}` — Loki-compatible read API over the tenant `logs` relation, LogQL subset (`LOKI_API_ENABLED`, default on). Logs-only. |
+| **Loki logs API** | `GET`/`POST /{ns}/loki/api/v1/{query,query_range,labels,label/<name>/values}` — Loki-compatible log read API plus a `vector()` instant subset for Grafana health (`LOKI_API_ENABLED`, default on). Logs-only. |
 | **Read queue** | In-flight limiter on heavy reads (`SQL_API_QUEUE_ENABLED`, **default on**) with `429` + `Retry-After` backpressure on live clients; a gone waiter is `499`. |
 | **Queue snapshot** | `GET /admin/queue` — live caps, in-flight, waiting, and shed total for operators. |
 | **Prometheus metrics** | `GET /metrics` on every plane (`METRICS_ENABLED`, **default on**) — Go/process collectors plus USE series for HTTP, per-tenant queries, the read queue, the tenant LRU, and lifecycle jobs. |
@@ -1281,6 +1281,7 @@ Reference: [Grafana Loki HTTP API](https://grafana.com/docs/loki/latest/referenc
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`/`POST` | `<prefix>/{ns}/loki/api/v1/query_range` | Log entries over `start`..`end`. |
+| `GET`/`POST` | `<prefix>/{ns}/loki/api/v1/query` | Instant query. Grafana 13 Loki health uses `vector(1)+vector(1)` and expects a **vector** result of `2`. This store implements that subset (`vector(N)` and `vector(A)+vector(B)`); other instant LogQL is `400`. No log files are required. |
 | `GET`/`POST` | `<prefix>/{ns}/loki/api/v1/labels` | Stream label names present in the window. |
 | `GET`/`POST` | `<prefix>/{ns}/loki/api/v1/label/{name}/values` | Values of one stream label. |
 

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +67,24 @@ type lokiStreamJSON struct {
 	Values [][2]string       `json:"values"`
 }
 
+// lokiVectorData is the `data` object of a successful instant /query.
+type lokiVectorData struct {
+	ResultType string             `json:"resultType"`
+	Result     []lokiVectorSample `json:"result"`
+}
+
+// lokiVectorSample is one instant sample: labels plus [unix seconds, value].
+type lokiVectorSample struct {
+	Metric map[string]string `json:"metric"`
+	Value  [2]any            `json:"value"`
+}
+
+// lokiInstantVectorRE matches Grafana 13 Loki health (`vector(1)+vector(1)`)
+// and a single `vector(N)` literal. Whitespace around tokens is optional.
+var lokiInstantVectorRE = regexp.MustCompile(
+	`(?s)^\s*vector\s*\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*\)\s*(?:\+\s*vector\s*\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*\))?\s*$`,
+)
+
 // lokiError carries an HTTP status plus the message returned in the envelope.
 type lokiError struct {
 	status int
@@ -102,6 +122,8 @@ func (h *lokiHandler) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasSuffix(path, "/loki/api/v1/query_range"):
 		h.handleQueryRange(w, r)
+	case strings.HasSuffix(path, "/loki/api/v1/query"):
+		h.handleInstantQuery(w, r)
 	case strings.HasSuffix(path, "/loki/api/v1/labels"):
 		h.handleLabelNames(w, r)
 	case strings.Contains(path, "/loki/api/v1/label/") && strings.HasSuffix(path, "/values"):
@@ -109,6 +131,62 @@ func (h *lokiHandler) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (h *lokiHandler) handleInstantQuery(w http.ResponseWriter, r *http.Request) {
+	if err := parseForm(w, r); err != nil {
+		h.writeError(w, &lokiError{status: http.StatusBadRequest, msg: "invalid request body"})
+		return
+	}
+	ns := r.PathValue("ns")
+	if !storeingest.ValidateTenant(ns) {
+		http.Error(w, storetenant.UnknownTenantBody, http.StatusNotFound)
+		return
+	}
+	sum, apiErr := parseLokiInstantVector(r.Form.Get("query"))
+	if apiErr != nil {
+		h.writeError(w, apiErr)
+		return
+	}
+	evalUnix := time.Now().Unix()
+	if raw := strings.TrimSpace(r.Form.Get("time")); raw != "" {
+		if nsTime, err := parseLokiTimeNanos(raw, 0); err == nil {
+			evalUnix = nsTime / int64(time.Second)
+		}
+	}
+	h.writeSuccess(w, lokiVectorData{
+		ResultType: "vector",
+		Result: []lokiVectorSample{{
+			Metric: map[string]string{},
+			Value:  [2]any{evalUnix, formatLokiVectorNumber(sum)},
+		}},
+	})
+}
+
+func parseLokiInstantVector(expr string) (float64, *lokiError) {
+	m := lokiInstantVectorRE.FindStringSubmatch(expr)
+	if m == nil {
+		return 0, &lokiError{status: http.StatusBadRequest, msg: "unsupported instant query"}
+	}
+	a, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, &lokiError{status: http.StatusBadRequest, msg: "unsupported instant query"}
+	}
+	if m[2] == "" {
+		return a, nil
+	}
+	b, err := strconv.ParseFloat(m[2], 64)
+	if err != nil {
+		return 0, &lokiError{status: http.StatusBadRequest, msg: "unsupported instant query"}
+	}
+	return a + b, nil
+}
+
+func formatLokiVectorNumber(v float64) string {
+	if v == math.Trunc(v) && v >= math.MinInt64 && v <= math.MaxInt64 {
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 func (h *lokiHandler) handleQueryRange(w http.ResponseWriter, r *http.Request) {

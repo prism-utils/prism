@@ -72,6 +72,8 @@ func TestLokiRoutePatterns(t *testing.T) {
 	want := []string{
 		"GET /{ns}/loki/api/v1/query_range",
 		"POST /{ns}/loki/api/v1/query_range",
+		"GET /{ns}/loki/api/v1/query",
+		"POST /{ns}/loki/api/v1/query",
 		"GET /{ns}/loki/api/v1/labels",
 		"POST /{ns}/loki/api/v1/labels",
 		"GET /{ns}/loki/api/v1/label/{name}/values",

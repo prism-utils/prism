@@ -46,6 +46,7 @@ func TestLokiRoutesRegistered(t *testing.T) {
 	mux := newServeMux(cfg, eng, logger, planeAdmin, nil, nil, nil)
 	for _, path := range []string{
 		"/" + lokiRouteTenant + "/loki/api/v1/query_range",
+		"/" + lokiRouteTenant + "/loki/api/v1/query",
 		"/" + lokiRouteTenant + "/loki/api/v1/labels",
 		"/" + lokiRouteTenant + "/loki/api/v1/label/format/values",
 	} {

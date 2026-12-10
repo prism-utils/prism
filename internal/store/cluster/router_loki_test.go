@@ -34,6 +34,7 @@ func TestRouterForwardsLokiRoutes(t *testing.T) {
 		wantPath string
 	}{
 		{"query_range", "/" + validTenantA + "/loki/api/v1/query_range?query=%7B%7D", "/" + validTenantA + "/loki/api/v1/query_range"},
+		{"query", "/" + validTenantA + "/loki/api/v1/query?query=vector(1)%2Bvector(1)", "/" + validTenantA + "/loki/api/v1/query"},
 		{"labels", "/" + validTenantA + "/loki/api/v1/labels", "/" + validTenantA + "/loki/api/v1/labels"},
 		{"label_values", "/" + validTenantA + "/loki/api/v1/label/format/values", "/" + validTenantA + "/loki/api/v1/label/format/values"},
 	}
