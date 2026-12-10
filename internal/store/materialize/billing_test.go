@@ -88,15 +88,39 @@ func TestNsBilling5mCounterRateIgnoresRootID(t *testing.T) {
 	}
 }
 
+func TestNsBilling5mIgnoresEmptyContainerCgroups(t *testing.T) {
+	item := loadNsBillingItem(t)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(4 * time.Minute)
+	dataDir, tenant, dest := billingFixture(t, []testparquet.SegRow{
+		cpuRow("ns-a", false, 10, t0),
+		cpuRow("ns-a", false, 310, t1),
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="total",namespace="ns-a"`, Value: 10, Ts: t0},
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="total",namespace="ns-a"`, Value: 9010, Ts: t1},
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="total",container="POD",namespace="ns-a"`, Value: 10, Ts: t0},
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="total",container="POD",namespace="ns-a"`, Value: 9010, Ts: t1},
+	})
+	if err := Run(context.Background(), &RunConfig{
+		DataDir: dataDir, Tenant: tenant, DestPath: dest, DestTier: 0, RunJobs: true,
+		Now: t1, Items: []Item{item},
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	cpu := parquetFloat(t, mustLiveMat(t, dataDir, tenant), "cpu_usage_cores")
+	if math.Abs(cpu-1.0) > 1e-9 {
+		t.Fatalf("cpu_usage_cores = %v, want 1 (empty/POD cgroups ignored)", cpu)
+	}
+}
+
 func TestNsBilling5mGaugesLastThenSum(t *testing.T) {
 	item := loadNsBillingItem(t)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	t1 := t0.Add(4 * time.Minute)
 	dataDir, tenant, dest := billingFixture(t, []testparquet.SegRow{
-		{Name: "container_memory_working_set_bytes", Labels: `id="c1",namespace="ns-a"`, Value: 50, Ts: t0},
-		{Name: "container_memory_working_set_bytes", Labels: `id="c1",namespace="ns-a"`, Value: 100, Ts: t1},
-		{Name: "container_memory_working_set_bytes", Labels: `id="c2",namespace="ns-a"`, Value: 40, Ts: t0},
-		{Name: "container_memory_working_set_bytes", Labels: `id="c2",namespace="ns-a"`, Value: 200, Ts: t1},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c1",container="app",namespace="ns-a"`, Value: 50, Ts: t0},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c1",container="app",namespace="ns-a"`, Value: 100, Ts: t1},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c2",container="app",namespace="ns-a"`, Value: 40, Ts: t0},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c2",container="app",namespace="ns-a"`, Value: 200, Ts: t1},
 		{Name: "container_memory_working_set_bytes", Labels: `id="/",namespace="ns-a"`, Value: 9999, Ts: t1},
 		{Name: "kube_pod_container_resource_requests", Labels: `resource="cpu",namespace="ns-a",pod="p1"`, Value: 0.1, Ts: t0},
 		{Name: "kube_pod_container_resource_requests", Labels: `resource="cpu",namespace="ns-a",pod="p1"`, Value: 0.5, Ts: t1},
@@ -141,8 +165,8 @@ func TestNsBilling5mDoesNotMatchPodNamespace(t *testing.T) {
 	item := loadNsBillingItem(t)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	dataDir, tenant, dest := billingFixture(t, []testparquet.SegRow{
-		{Name: "container_memory_working_set_bytes", Labels: `id="c1",pod_namespace="other"`, Value: 99, Ts: t0},
-		{Name: "container_memory_working_set_bytes", Labels: `id="c1",namespace="ns-a"`, Value: 7, Ts: t0},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c1",container="app",pod_namespace="other"`, Value: 99, Ts: t0},
+		{Name: "container_memory_working_set_bytes", Labels: `id="c1",container="app",namespace="ns-a"`, Value: 7, Ts: t0},
 	})
 	if err := Run(context.Background(), &RunConfig{
 		DataDir: dataDir, Tenant: tenant, DestPath: dest, DestTier: 0, RunJobs: true,
@@ -242,7 +266,7 @@ func billingFixture(t *testing.T, rows []testparquet.SegRow) (dataDir, tenant, d
 }
 
 func cpuRow(ns string, root bool, value float64, ts time.Time) testparquet.SegRow {
-	labels := `cpu="0",namespace="` + ns + `"`
+	labels := `cpu="total",container="app",namespace="` + ns + `"`
 	if root {
 		labels = `id="/",namespace="` + ns + `"`
 	}
