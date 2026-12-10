@@ -1,11 +1,15 @@
 package materialize
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	duckdb "github.com/marcboeker/go-duckdb/v2"
 	"github.com/prism-utils/prism/internal/store/layout"
 )
 
@@ -64,4 +68,29 @@ func ViewSQL(files []string) string {
 
 func quotePath(path string) string {
 	return "'" + strings.ReplaceAll(layout.ToSlash(path), "'", "''") + "'"
+}
+
+// StatMaxBucket returns MAX(bucket) from a materialization parquet. A missing
+// bucket column or unreadable file is an error so retention can skip the file
+// instead of treating it as expired. A NULL max (empty file) is a zero time.
+func StatMaxBucket(path string) (time.Time, error) {
+	connector, err := duckdb.NewConnector("", nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = connector.Close() }()
+	db := sql.OpenDB(connector)
+	defer func() { _ = db.Close() }()
+
+	var maxBucket sql.NullTime
+	//nolint:gosec // G201: parquet path is a server-owned materialization file.
+	q := fmt.Sprintf("SELECT MAX(bucket) FROM read_parquet('%s')", layout.ToSlash(path))
+	err = db.QueryRowContext(context.Background(), q).Scan(&maxBucket)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !maxBucket.Valid {
+		return time.Time{}, nil
+	}
+	return maxBucket.Time.UTC(), nil
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	duckdb "github.com/marcboeker/go-duckdb/v2"
+	"github.com/prism-utils/prism/internal/store/duckdbmem"
 	"github.com/prism-utils/prism/internal/store/layout"
 	"github.com/prism-utils/prism/internal/store/metrics"
 	"github.com/prism-utils/prism/internal/store/segformat"
@@ -73,12 +74,12 @@ func Run(ctx context.Context, cfg *RunConfig) error {
 		if cfg.DestTier < item.MinTier {
 			continue
 		}
-		if err := compactMatching(cfg, item.Name); err != nil {
-			log.Error("materialize compact", "name", item.Name, "err", err)
-			continue
-		}
 		if err := b.writeItem(ctx, cfg, item); err != nil {
 			log.Error("materialize sql", "name", item.Name, "tenant", cfg.Tenant, "err", err)
+			continue
+		}
+		if err := compactMatching(cfg, item.Name); err != nil {
+			log.Error("materialize compact", "name", item.Name, "err", err)
 			continue
 		}
 	}
@@ -86,17 +87,25 @@ func Run(ctx context.Context, cfg *RunConfig) error {
 }
 
 type builder struct {
-	db        *sql.DB
-	connector *duckdb.Connector
+	db           *sql.DB
+	connector    *duckdb.Connector
+	extraRelease func()
 }
 
 func newBuilder(ctx context.Context, cfg *RunConfig) (*builder, error) {
-	connector, err := duckdb.NewConnector("", initFn(ctx, cfg))
+	wait, cancel := context.WithTimeout(ctx, duckdbmem.AcquireWait)
+	defer cancel()
+	release, err := duckdbmem.Acquire(wait)
 	if err != nil {
 		return nil, err
 	}
+	connector, err := duckdb.NewConnector("", initFn(ctx, cfg))
+	if err != nil {
+		release()
+		return nil, err
+	}
 	metrics.DuckDBOpen(metrics.RoleMaterialize)
-	return &builder{db: sql.OpenDB(connector), connector: connector}, nil
+	return &builder{db: sql.OpenDB(connector), connector: connector, extraRelease: release}, nil
 }
 
 func (b *builder) Close() error {
@@ -111,6 +120,10 @@ func (b *builder) Close() error {
 		}
 		b.connector = nil
 		metrics.DuckDBClose(metrics.RoleMaterialize)
+	}
+	if b.extraRelease != nil {
+		b.extraRelease()
+		b.extraRelease = nil
 	}
 	return err
 }

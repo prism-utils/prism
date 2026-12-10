@@ -27,8 +27,8 @@ segments, materializes rollups, and exposes read-only query endpoints.
 | **Tiered storage** | Immutable Parquet segments `L0`…`L{n}` (`MAX_TIER`); Lucene-style merge compaction when `SEGMENTS_PER_TIER` reached. |
 | **Merges** | Background tier merges (`MERGE_TICK_SECONDS`); honors `DUCKDB_THREADS` / `DUCKDB_MEMORY_LIMIT`. |
 | **Rollups** | Downsampled Parquet under `rollups/{step}/` after L1+ merges (`ROLLUP_STEPS`); same DuckDB caps as merges. PromQL/`/sql` do not read them. |
-| **Materializations** | Named merge-time SQL parquet under `materializations/<name>/` (`MATERIALIZATIONS_FILE`); `/sql` view `mat_<name>`. |
-| **Retention** | Deletes expired tier segments, rollups, log windows, published hot snapshots, and engine hot rows (`RETENTION_DAYS`, retention ticker). |
+| **Materializations** | Named SQL parquet under `materializations/<name>/` after merge dest and flush L0 (`MATERIALIZATIONS_FILE`); `/sql` view `mat_<name>`. |
+| **Retention** | Deletes expired tier segments, rollups, log windows, published hot snapshots, and engine hot rows (`RETENTION_DAYS`); materializations by `MAX(bucket)` (`MATERIALIZATION_RETENTION_DAYS`, default 365). |
 | **Structured query** | `GET /{ns}/query?start=&end=&step=` — union over hot + tiers + rollups; optional hot-only (`QUERY_HOT_ONLY`). |
 | **Arbitrary SQL** | `POST /{ns}/sql` — read-only SQL in a per-request sandbox; JSON (default) or Arrow IPC stream on the **same route** via `Accept`. |
 | **PromQL API** | `GET`/`POST /{ns}/api/v1/{query,query_range,series,labels,label/<name>/values}` — Prometheus-compatible read API over the tenant metrics view (`PROMQL_API_ENABLED`, default on). Metrics-only. |
@@ -719,9 +719,9 @@ belong in merge-time materializations below.
 
 ### Merge-time materializations (`internal/store/materialize`)
 
-When a merge dest is durable, the writer optionally runs named read-only DuckDB
-SQL against `merge_output` (the dest) and `merge_input` (UNION ALL BY NAME of sources)
-and writes:
+When a merge dest is durable, or when flush writes an L0 segment, the writer
+optionally runs named read-only DuckDB SQL against `merge_output` (the dest)
+and `merge_input` (UNION ALL BY NAME of sources; empty on flush) and writes:
 
 ```
 <DATA_DIR>/<tenant>/materializations/<name>/<ts>-<id>.parquet
@@ -734,9 +734,13 @@ Unusable dests fail the bind without opening as parquet.
 
 The basename matches the dest segment so a later merge that retires that dest
 also marks the matching materialization `.compacted` (same sidecar rule as
-tiers). `POST /{ns}/sql` binds `mat_<name>` from the live (non-compacted) files
-only — never from `tiers/` or `hot/`. Empty `MATERIALIZATIONS_FILE` (or unset)
-is a no-op: merge output is byte-identical to a store without this feature.
+tiers). The dest file is written first; sources are compacted only after that
+rename, so a failed COPY does not retire live billing rows. Flush L0 uses
+empty sources (no compact). `POST /{ns}/sql` binds `mat_<name>` from the live
+(non-compacted) files only — never from `tiers/` or `hot/` or `engine.duckdb`.
+Empty `MATERIALIZATIONS_FILE` (or unset) is a no-op: merge output is
+byte-identical to a store without this feature. The extra DuckDB instance takes
+the same ephemeral slot as merge/rollup/`/sql`.
 
 Config is a YAML file, not an env blob:
 
@@ -751,9 +755,10 @@ materializations:
 ```
 
 Point at it with `MATERIALIZATIONS_FILE`. Invalid name / non-SELECT SQL fails
-process start. A runtime SQL error logs and skips that name; merge and
+process start. A runtime SQL error logs and skips that name; merge, flush, and
 `ROLLUP_STEPS` still succeed. `RUN_JOBS=false` never writes these files (query
-replicas still serve existing ones via `mat_<name>`).
+replicas still serve existing ones via `mat_<name>`). `minTier: 0` (default)
+runs on flush L0 and later re-merges.
 
 `QUERY_HOT_ONLY` does not hide `mat_*` — they are their own open set, not a
 hot-window substitute. Grafana should query `SELECT … FROM mat_<name>`; PromQL
@@ -767,6 +772,14 @@ kept). That window covers metrics tier segments (`MaxTs`), rollup files (max
 `bucket`), log window age, published hot snapshots, and rows in the live engine
 catalog (`hot_current` and `hot_prev`). Unmerged L0 older than the window is
 deleted even if it was never compacted or promoted.
+
+Materialization parquet uses a second clock, `MATERIALIZATION_RETENTION_DAYS`
+(default 365). A file is deleted only when `MAX(bucket)` is a real timestamp
+strictly before that cutoff. Missing `bucket`, unreadable parquet, or a NULL
+max is logged and skipped — arbitrary-schema names such as `last_events` are
+not treated as expired rollups. Compacted-held files stay until delete-grace
+purge. Zero or negative days keep the 365 default. Raw `RETENTION_DAYS` is
+unchanged.
 
 Live `engine.duckdb` is never unlinked while the tenant may still be open;
 expired rows are dropped in place and the catalog is checkpointed. If no hot
@@ -785,7 +798,7 @@ when jobs run, with a short grace so in-flight files stay.
 
 ### Metering (`internal/store/stats`)
 
-Per-tenant `.metering.json` tracks cumulative `compactionCpuSeconds` (JSON field name preserved for billing). Each merge tick adds the **wall-clock elapsed seconds** of the DuckDB COPY merge (single-threaded burst ≈ CPU for billing purposes). `TenantOnDiskBytes` sums `tiers/`, `rollups/`, `hot/`, and `engine.duckdb` (+ `.wal`); when `COLD_DATA_DIR` is set, `/stats` also adds that tenant's cold `tiers/` and `logs/`. Legacy `metrics-raw/` and dotfiles are excluded.
+Per-tenant `.metering.json` tracks cumulative `compactionCpuSeconds` (JSON field name preserved for billing). Each merge tick adds the **wall-clock elapsed seconds** of the DuckDB COPY merge (single-threaded burst ≈ CPU for billing purposes). `TenantOnDiskBytes` sums every regular file under the tenant root (`tiers/`, `rollups/`, `materializations/`, `hot/`, `engine.duckdb` + `.wal`, logs landing); when `COLD_DATA_DIR` is set, `/stats` also adds that tenant's cold `tiers/` and `logs/`. Legacy `metrics-raw/` and dotfiles are excluded. Materializations stay on `DATA_DIR` (not cold-copied).
 
 ---
 
