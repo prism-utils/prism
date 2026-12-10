@@ -112,6 +112,28 @@ func TestNsBilling5mIgnoresEmptyContainerCgroups(t *testing.T) {
 	}
 }
 
+func TestNsBilling5mIgnoresPerCpuModes(t *testing.T) {
+	item := loadNsBillingItem(t)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(4 * time.Minute)
+	dataDir, tenant, dest := billingFixture(t, []testparquet.SegRow{
+		cpuRow("ns-a", false, 10, t0),
+		cpuRow("ns-a", false, 310, t1),
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="0",container="app",namespace="ns-a"`, Value: 10, Ts: t0},
+		{Name: "container_cpu_usage_seconds_total", Labels: `cpu="0",container="app",namespace="ns-a"`, Value: 9010, Ts: t1},
+	})
+	if err := Run(context.Background(), &RunConfig{
+		DataDir: dataDir, Tenant: tenant, DestPath: dest, DestTier: 0, RunJobs: true,
+		Now: t1, Items: []Item{item},
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	cpu := parquetFloat(t, mustLiveMat(t, dataDir, tenant), "cpu_usage_cores")
+	if math.Abs(cpu-1.0) > 1e-9 {
+		t.Fatalf("cpu_usage_cores = %v, want 1 (per-cpu modes ignored; only cpu=total)", cpu)
+	}
+}
+
 func TestNsBilling5mGaugesLastThenSum(t *testing.T) {
 	item := loadNsBillingItem(t)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
