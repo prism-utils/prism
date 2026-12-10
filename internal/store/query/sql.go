@@ -426,7 +426,8 @@ func bindPinnedMetricsView(ctx context.Context, conn *sql.Conn, tenantRoot, cold
 			return hotPins{}, fmt.Errorf("allow pin dir: %w", err)
 		}
 	}
-	if err := attachMetricsDuckDB(ctx, conn, sources); err != nil {
+	sources, err = attachMetricsDuckDB(ctx, conn, sources)
+	if err != nil {
 		pins.cleanup()
 		return hotPins{}, err
 	}

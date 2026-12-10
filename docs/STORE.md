@@ -1164,6 +1164,8 @@ PromQL also **time-prunes** overlapping L* files whose catalog min/max miss
 selector (so `rate(x[5m])` still sees enough samples). A replica whose expanded
 window sits inside snapshot coverage opens only that snapshot (auto-hot). A
 writer always reads live hot tables and skips `hot/current.*`.
+DuckDB L* files that attach without a `metrics` table are omitted from the
+union so one logs-only or mid-merge file cannot 500 the whole query.
 
 Responses use the exact Prometheus envelope: `{"status":"success","data":{"resultType":"vector|matrix|scalar|string","result":…}}`;
 errors are `{"status":"error","errorType":"…","error":"…"}`.
