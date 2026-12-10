@@ -65,9 +65,8 @@ type SQLConfig struct {
 	HotOnly      bool
 	// RunJobs mirrors the process-wide RUN_JOBS flag. When false this store is a
 	// read-only replica (it owns no writes to the tenant data dir), so /sql must
-	// serve purely from immutable parquet|duckdb segments and must NOT flush a
-	// fresh hot snapshot (that is the writer's job, and the replica's data mount
-	// is read-only).
+	// serve purely from immutable parquet|duckdb segments and must never open
+	// engine.duckdb. A writer SELECTs live hot tables instead of copying a snapshot.
 	RunJobs bool
 	// HotWindow is the process hot-window duration, used only when snapshot
 	// min/max stats are missing so auto-hot still has a coverage estimate.
@@ -195,33 +194,6 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 			return
 		}
 
-		// SQL reads serve from immutable hot/tier segments only: the :memory:
-		// sandbox opens a pinned hot snapshot inode and tiers/*.{parquet|duckdb}
-		// (read_parquet or read-only ATTACH) and never opens the live tenant
-		// engine.duckdb. This lets a read-only replica (RUN_JOBS=false, with a
-		// read-only data mount owned by the writer) serve /sql without hitting
-		// `engine.duckdb: Read-only file system` or a DuckDB write-lock conflict
-		// with the writer that holds the same file.
-		//
-		// A store that runs jobs (the writer / all-in-one) copies live hot rows
-		// into the published snapshot when the last COPY is older than the
-		// snapshot ticker; a replica serves that file as-is. A tenant with no
-		// segment files still answers via an empty, correctly-typed `metrics`
-		// view, so freshly-provisioned / hot-only-empty tenants return zero
-		// rows rather than a misleading 400.
-		if cfg.RunJobs && !eng.SnapshotInFlight(ns) {
-			//nolint:contextcheck // snapshot export uses engine-internal context; request ctx applies to sandbox query below.
-			if err := eng.ExportHotSnapshotIfStale(ns); err != nil {
-				logger.Error("sql hot snapshot", "ns", ns, "err", err)
-				http.Error(w, "query failed", http.StatusInternalServerError)
-				return
-			}
-			if httperr.IsCanceled(ctx.Err()) {
-				httperr.Write(w)
-				return
-			}
-		}
-
 		rowCap := cfg.MaxRows
 		if req.MaxRows != nil && *req.MaxRows > 0 && *req.MaxRows < rowCap {
 			rowCap = *req.MaxRows
@@ -232,18 +204,26 @@ func SQLHandler(cfg *SQLConfig, eng *engine.Engine, logger *slog.Logger) http.Ha
 			return
 		}
 
-		conn, cleanup, err := prepareSandboxConn(ctx, absRoot, &metricsOpenOpts{
+		opts := &metricsOpenOpts{
 			HotOnly:   cfg.HotOnly,
 			Start:     sqlWindowStart(r, req),
 			End:       sqlWindowEnd(r, req),
 			HotWindow: cfg.HotWindow,
 			ColdDir:   cfg.ColdDir,
-		}, sandboxLimits{
+		}
+		limits := sandboxLimits{
 			MemoryLimit: cfg.MemoryLimit,
 			Threads:     cfg.Threads,
 			MatNames:    cfg.MaterializationNames,
 			ColdDir:     cfg.ColdDir,
-		})
+		}
+		var conn *sql.Conn
+		var cleanup func()
+		if cfg.RunJobs {
+			conn, cleanup, err = prepareWriterSQLConn(ctx, eng, ns, absRoot, opts, limits)
+		} else {
+			conn, cleanup, err = prepareSandboxConn(ctx, absRoot, opts, limits)
+		}
 		if err != nil {
 			writeSQLErr(w, ctx, err, logger, ns, "sql sandbox")
 			return
@@ -398,7 +378,7 @@ func bindLogsSandboxViews(ctx context.Context, conn *sql.Conn, files []logFileMe
 			return err
 		}
 		//nolint:gosec // G202: view names are package constants; body is listing-built SQL.
-		q := "CREATE VIEW " + v.name + " AS " + wrapLogsProxyTs(body)
+		q := "CREATE OR REPLACE VIEW " + v.name + " AS " + wrapLogsProxyTs(body)
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("create %s view: %w", v.name, err)
 		}
@@ -415,7 +395,7 @@ func bindMaterializationViews(ctx context.Context, conn *sql.Conn, tenantRoot st
 		}
 		viewSQL := materialize.ViewSQL(files)
 		//nolint:gosec // G202: name is filesystem-safe [a-z][a-z0-9_]*; viewSQL is listing-built.
-		q := "CREATE VIEW mat_" + name + " AS " + viewSQL
+		q := "CREATE OR REPLACE VIEW mat_" + name + " AS " + viewSQL
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("create mat_%s: %w", name, err)
 		}

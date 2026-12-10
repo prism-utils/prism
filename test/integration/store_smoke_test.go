@@ -45,7 +45,7 @@ func TestStoreIngestFlushQueryStatsSmoke(t *testing.T) {
 		DataDir:          dataDir,
 		AllowedArtifacts: []string{"metrics-raw"},
 	}
-	queryCfg := &query.Config{DataDir: dataDir}
+	queryCfg := &query.Config{DataDir: dataDir, RunJobs: true}
 
 	mux := http.NewServeMux()
 	mux.Handle(storeingest.IngestRoutePattern(""), storeingest.Handler(&ingestCfg, eng, logger))

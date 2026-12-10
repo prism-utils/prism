@@ -163,8 +163,12 @@ func sanitizeAlias(s string) string {
 	return b.String()
 }
 
+type rowQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 // Execute runs the unified query against the tenant DuckDB and returns rows.
-func Execute(ctx context.Context, db *sql.DB, sqlText string, args []any) ([]Row, error) {
+func Execute(ctx context.Context, db rowQueryer, sqlText string, args []any) ([]Row, error) {
 	rows, err := db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err

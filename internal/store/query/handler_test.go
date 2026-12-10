@@ -29,7 +29,7 @@ func testQueryServer(t *testing.T, dataDir string, exposeSQL bool) (*httptest.Se
 	t.Cleanup(func() { _ = eng.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	cfg := &query.Config{DataDir: dataDir, ExposeSQL: exposeSQL}
+	cfg := &query.Config{DataDir: dataDir, ExposeSQL: exposeSQL, RunJobs: true}
 	mux.Handle(query.QueryRoutePattern(""), query.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -115,7 +115,7 @@ func TestHandlerSuccess200JSON(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	cfg := &query.Config{DataDir: dataDir, ExposeSQL: true}
+	cfg := &query.Config{DataDir: dataDir, ExposeSQL: true, RunJobs: true}
 	mux.Handle(query.QueryRoutePattern(""), query.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -165,7 +165,7 @@ func TestHandlerExecError500(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	cfg := &query.Config{DataDir: dataDir}
+	cfg := &query.Config{DataDir: dataDir, RunJobs: true}
 	mux.Handle(query.QueryRoutePattern(""), query.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -270,7 +270,7 @@ func TestConcurrentQueryAndFlush(t *testing.T) {
 		deadline := time.Now().Add(2 * time.Second)
 		b := query.Builder{DataDir: dataDir}
 		for time.Now().Before(deadline) {
-			if err := eng.WithRead(testTenant, func(db *sql.DB) error {
+			if err := eng.WithQuery(testTenant, func(db *sql.DB) error {
 				sqlText, args, buildErr := b.BuildSQLWithDB(context.Background(), &query.Request{
 					Tenant: testTenant,
 					Start:  start.Add(-time.Hour),
@@ -306,7 +306,7 @@ func TestConcurrentQueryAndFlush(t *testing.T) {
 
 	wantRows := int64(workers * ingestsPerWorker)
 	var rows []query.Row
-	if err := eng.WithRead(testTenant, func(db *sql.DB) error {
+	if err := eng.WithQuery(testTenant, func(db *sql.DB) error {
 		var err error
 		qb := query.Builder{DataDir: dataDir}
 		sqlText, args, err := qb.BuildSQLWithDB(context.Background(), &query.Request{
@@ -344,7 +344,7 @@ func TestHandlerClientCancelReturns499(t *testing.T) {
 	_ = f.Close()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := query.Handler(&query.Config{DataDir: dataDir}, eng, logger)
+	h := query.Handler(&query.Config{DataDir: dataDir, RunJobs: true}, eng, logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

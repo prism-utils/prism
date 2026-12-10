@@ -579,6 +579,7 @@ func newServeMux(cfg *serverConfig, eng *engine.Engine, logger *slog.Logger, pla
 		ExposeSQL:   query.ExposeSQLFromEnv(),
 		HotOnly:     cfg.queryHotOnly,
 		HotWindow:   cfg.hotWindow,
+		RunJobs:     cfg.runJobs,
 	}
 
 	if serveIngest {

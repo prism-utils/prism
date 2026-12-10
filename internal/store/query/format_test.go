@@ -122,9 +122,17 @@ func TestSQLSandboxHotDuckDBOnly(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s", resp.StatusCode, b)
 	}
-	snap := filepath.Join(dataDir, formatTenant, "hot", "current.duckdb")
-	if _, err := os.Stat(snap); err != nil {
-		t.Fatalf("expected hot duckdb snapshot: %v", err)
+	var out SQLResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.RowCount != 1 || len(out.Rows) != 1 {
+		t.Fatalf("writer /sql count result=%+v want 1 row from live hot", out)
+	}
+	for _, name := range []string{"current.parquet", "current.duckdb"} {
+		if _, err := os.Stat(filepath.Join(dataDir, formatTenant, "hot", name)); err == nil {
+			t.Fatalf("writer /sql must not export hot/%s", name)
+		}
 	}
 }
 

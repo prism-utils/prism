@@ -309,7 +309,7 @@ func TestHandlerQueryUsesLiveHotWithoutSnapshot(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	cfg := &query.Config{DataDir: dataDir, ExposeSQL: true}
+	cfg := &query.Config{DataDir: dataDir, ExposeSQL: true, RunJobs: true}
 	mux.Handle(query.QueryRoutePattern(""), query.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -350,7 +350,7 @@ func TestHandlerReplicaCorruptEngineFileOnly(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
-	cfg := &query.Config{DataDir: dataDir}
+	cfg := &query.Config{DataDir: dataDir, RunJobs: false}
 	mux.Handle(query.QueryRoutePattern(""), query.Handler(cfg, eng, logger))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

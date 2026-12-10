@@ -1,6 +1,7 @@
 package query
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -24,6 +25,9 @@ type Config struct {
 	ExposeSQL   bool
 	HotOnly     bool
 	HotWindow   time.Duration
+	// RunJobs selects the live query handle on a writer. A replica must leave
+	// this false so GET /query never opens engine.duckdb.
+	RunJobs bool
 }
 
 // QueryRoutePattern returns the ServeMux pattern for the query GET route.
@@ -75,35 +79,41 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 
 		var payload []byte
 		ctx := r.Context()
-		//nolint:contextcheck // read callback receives *sql.DB only; request ctx is captured above.
-		if err := eng.WithRead(ns, func(db *sql.DB) error {
-			req := &Request{
-				Tenant: ns,
-				Start:  start.UTC(),
-				End:    end.UTC(),
-				Step:   step,
-			}
-			sqlText, args, buildErr := b.BuildSQLWithDB(ctx, req, db)
-			if buildErr != nil {
-				return buildErr
-			}
-			rows, execErr := Execute(ctx, db, sqlText, args)
-			if execErr != nil {
-				return execErr
-			}
-			var encErr error
-			payload, encErr = ToJSON(rows, cfg.ExposeSQL, sqlText)
-			return encErr
-		}); err != nil {
-			if httperr.IsCanceled(err) || httperr.IsCanceled(ctx.Err()) {
+		req := &Request{
+			Tenant: ns,
+			Start:  start.UTC(),
+			End:    end.UTC(),
+			Step:   step,
+		}
+		var runErr error
+		if cfg.RunJobs {
+			//nolint:contextcheck // query callback receives *sql.DB only; request ctx is captured above.
+			runErr = eng.WithQuery(ns, func(db *sql.DB) error {
+				sqlText, args, buildErr := b.BuildSQLWithDB(ctx, req, db)
+				if buildErr != nil {
+					return buildErr
+				}
+				rows, execErr := Execute(ctx, db, sqlText, args)
+				if execErr != nil {
+					return execErr
+				}
+				var encErr error
+				payload, encErr = ToJSON(rows, cfg.ExposeSQL, sqlText)
+				return encErr
+			})
+		} else {
+			runErr = queryReplicaFileOnly(ctx, cfg, ns, req, &payload)
+		}
+		if runErr != nil {
+			if httperr.IsCanceled(runErr) || httperr.IsCanceled(ctx.Err()) {
 				httperr.Write(w)
 				return
 			}
-			if isBadQueryErr(err) {
+			if isBadQueryErr(runErr) {
 				http.Error(w, "bad query", http.StatusBadRequest)
 				return
 			}
-			logger.Error("query failed", "ns", ns, "err", err)
+			logger.Error("query failed", "ns", ns, "err", runErr)
 			http.Error(w, "query failed", http.StatusInternalServerError)
 			return
 		}
@@ -114,6 +124,32 @@ func Handler(cfg *Config, eng *engine.Engine, logger *slog.Logger) http.Handler 
 			logger.Error("query write failed", "ns", ns, "err", err)
 		}
 	})
+}
+
+func queryReplicaFileOnly(ctx context.Context, cfg *Config, ns string, req *Request, payload *[]byte) error {
+	tenantRoot := filepath.Join(cfg.DataDir, ns)
+	conn, cleanup, err := prepareMetricsSandbox(ctx, tenantRoot, &metricsOpenOpts{
+		HotOnly:   cfg.HotOnly,
+		Start:     req.Start,
+		End:       req.End,
+		HotWindow: cfg.HotWindow,
+		ColdDir:   cfg.ColdDir,
+	}, sandboxLimits{ColdDir: cfg.ColdDir})
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	sqlText := `SELECT * FROM metrics WHERE ts >= ? AND ts < ? ORDER BY ts`
+	rows, err := Execute(ctx, conn, sqlText, []any{req.Start, req.End})
+	if err != nil {
+		return err
+	}
+	body, err := ToJSON(rows, cfg.ExposeSQL, sqlText)
+	if err != nil {
+		return err
+	}
+	*payload = body
+	return nil
 }
 
 func isBadQueryErr(err error) bool {

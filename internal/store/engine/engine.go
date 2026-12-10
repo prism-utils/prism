@@ -48,9 +48,10 @@ func mapBodyCopyErr(err error) error {
 }
 
 const (
-	hotCurrentTable = "hot_current"
-	hotPrevTable    = "hot_prev"
-	defaultLRUSize  = 32
+	hotCurrentTable        = "hot_current"
+	hotPrevTable           = "hot_prev"
+	defaultLRUSize         = 32
+	catalogConflictRetries = 8
 )
 
 // Config holds per-tenant DuckDB engine settings.
@@ -98,6 +99,9 @@ type Engine struct {
 	exporting   sync.Map // tenant → *atomic.Int32 in-flight snapshot callers
 	// lastHotExport is tenant → clock time of the last successful snapshot COPY.
 	lastHotExport sync.Map
+	// flushing is tenant → struct{} while flushTenant holds the unlocked L0 COPY
+	// window, so opportunistic ingest cannot start a second roll.
+	flushing sync.Map
 
 	seriesMu         sync.Mutex
 	seriesByTenant   map[string]*cachedSeries
@@ -374,36 +378,24 @@ func (e *Engine) scheduleFlush(tenant string) {
 	}
 }
 
+// flushCopyBarrier parks after DDL unlock and before L0 COPY. Nil in production.
+var flushCopyBarrier func()
+
 func (e *Engine) flushTenant(tenant string) error {
+	if !e.beginFlush(tenant) {
+		return nil
+	}
+	defer e.endFlush(tenant)
 	te, err := e.open(tenant)
 	if err != nil {
 		return err
 	}
-	te.mu.Lock()
-	defer te.mu.Unlock()
-	if _, err := te.db.ExecContext(context.Background(), fmt.Sprintf(`
-		DROP TABLE IF EXISTS %s;
-		ALTER TABLE %s RENAME TO %s;
-	`, hotPrevTable, hotCurrentTable, hotPrevTable)); err != nil {
-		if !tableMissing(err.Error()) {
-			return fmt.Errorf("engine: roll hot: %w", err)
-		}
-	}
-	if err := te.ensureHotCurrent(); err != nil {
-		return err
-	}
 
 	var count int
-	if err := te.db.QueryRowContext(context.Background(), fmt.Sprintf("SELECT COUNT(*) FROM %s", hotPrevTable)).Scan(&count); err != nil {
-		if tableMissing(err.Error()) {
-			e.clearFlushSchedule(tenant)
-			return nil
-		}
-		return fmt.Errorf("engine: count hot_prev: %w", err)
+	if err := e.rollHotWindow(te, tenant, &count); err != nil {
+		return err
 	}
 	if count == 0 {
-		_, _ = te.db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE IF EXISTS %s", hotPrevTable))
-		e.clearFlushSchedule(tenant)
 		return nil
 	}
 
@@ -417,18 +409,25 @@ func (e *Engine) flushTenant(tenant string) error {
 		format = segformat.Parquet
 	}
 	final := filepath.Join(l0Dir, segmentNameFormat(e.clock(), format))
+	if b := flushCopyBarrier; b != nil {
+		b()
+	}
 	switch format {
 	case segformat.DuckDB:
-		if err := segformat.AtomicExportDuckDB(te.db, selectSQL, final, e.cfg.DuckDBStorageVersion, segformat.MetricsTable); err != nil {
+		if err := segformat.AtomicExportDuckDB(te.snap, selectSQL, final, e.cfg.DuckDBStorageVersion, segformat.MetricsTable); err != nil {
 			return fmt.Errorf("engine: copy L0 duckdb: %w", err)
 		}
 	default:
-		if err := atomicCopyTo(te.db, selectSQL, final, e.cfg.RowGroupSize); err != nil {
+		if err := atomicCopyTo(te.snap, selectSQL, final, e.cfg.RowGroupSize); err != nil {
 			return fmt.Errorf("engine: copy L0: %w", err)
 		}
 	}
-	if _, err := te.db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE %s", hotPrevTable)); err != nil {
-		return fmt.Errorf("engine: drop hot_prev: %w", err)
+
+	te.mu.Lock()
+	_, dropErr := te.db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE %s", hotPrevTable))
+	te.mu.Unlock()
+	if dropErr != nil {
+		return fmt.Errorf("engine: drop hot_prev: %w", dropErr)
 	}
 	e.clearFlushSchedule(tenant)
 	e.InvalidateSeriesCache(tenant)
@@ -436,6 +435,48 @@ func (e *Engine) flushTenant(tenant string) error {
 		return fmt.Errorf("engine: metrics catalog: %w", err)
 	}
 	return nil
+}
+
+// rollHotWindow takes the exclusive tenant lock only for catalog DDL: drop a
+// leftover previous window, rename the ingest table aside, and recreate an
+// empty ingest table. The L0 file copy runs unlocked so ingest and query
+// connections can continue.
+func (e *Engine) rollHotWindow(te *tenantEntry, tenant string, count *int) error {
+	te.mu.Lock()
+	defer te.mu.Unlock()
+	if _, err := te.db.ExecContext(context.Background(), fmt.Sprintf(`
+		DROP TABLE IF EXISTS %s;
+		ALTER TABLE %s RENAME TO %s;
+	`, hotPrevTable, hotCurrentTable, hotPrevTable)); err != nil {
+		if !tableMissing(err.Error()) {
+			return fmt.Errorf("engine: roll hot: %w", err)
+		}
+	}
+	if err := te.ensureHotCurrent(); err != nil {
+		return err
+	}
+	if err := te.db.QueryRowContext(context.Background(), fmt.Sprintf("SELECT COUNT(*) FROM %s", hotPrevTable)).Scan(count); err != nil {
+		if tableMissing(err.Error()) {
+			e.clearFlushSchedule(tenant)
+			*count = 0
+			return nil
+		}
+		return fmt.Errorf("engine: count hot_prev: %w", err)
+	}
+	if *count == 0 {
+		_, _ = te.db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE IF EXISTS %s", hotPrevTable))
+		e.clearFlushSchedule(tenant)
+	}
+	return nil
+}
+
+func (e *Engine) beginFlush(tenant string) bool {
+	_, loaded := e.flushing.LoadOrStore(tenant, struct{}{})
+	return !loaded
+}
+
+func (e *Engine) endFlush(tenant string) {
+	e.flushing.Delete(tenant)
 }
 
 func (e *Engine) clearFlushSchedule(tenant string) {
@@ -499,9 +540,9 @@ func (e *Engine) DB(tenant string) (*sql.DB, error) {
 	return te.db, nil
 }
 
-// WithRead runs fn against the tenant database under a shared read lock, so a
-// query is serialized against writes (ingest and the flush rename dance) while
-// still allowing other concurrent readers.
+// WithRead runs fn against the tenant ingest handle under a shared lock, so a
+// caller that must observe a stable catalog around a write still serializes
+// against the flush rename.
 func (e *Engine) WithRead(tenant string, fn func(*sql.DB) error) error {
 	te, err := e.open(tenant)
 	if err != nil {
@@ -510,6 +551,65 @@ func (e *Engine) WithRead(tenant string, fn func(*sql.DB) error) error {
 	te.mu.RLock()
 	defer te.mu.RUnlock()
 	return fn(te.db)
+}
+
+// WithQuery runs fn on the tenant query handle (a separate pool on the same
+// Connector as ingest). It does not take the ingest lock, so a long scan cannot
+// occupy the writer connection. Catalog and transaction conflicts from a
+// concurrent flush rename are retried.
+func (e *Engine) WithQuery(tenant string, fn func(*sql.DB) error) error {
+	te, err := e.open(tenant)
+	if err != nil {
+		return err
+	}
+	var last error
+	for range catalogConflictRetries {
+		last = fn(te.query)
+		if last == nil || !IsCatalogConflict(last) {
+			return last
+		}
+	}
+	return last
+}
+
+// QueryDB returns the tenant query handle. Callers must not close it.
+func (e *Engine) QueryDB(tenant string) (*sql.DB, error) {
+	te, err := e.open(tenant)
+	if err != nil {
+		return nil, err
+	}
+	return te.query, nil
+}
+
+// IsCatalogConflict reports a DuckDB error caused by concurrent catalog DDL
+// (table rename/drop) against an open reader, which is retryable.
+func IsCatalogConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	if strings.Contains(m, "catalog error") {
+		return true
+	}
+	if strings.Contains(m, "write-write conflict") {
+		return true
+	}
+	if strings.Contains(m, "marked as deleted") {
+		return true
+	}
+	if strings.Contains(m, "another transaction") {
+		return true
+	}
+	if strings.Contains(m, "transaction") && (strings.Contains(m, "conflict") || strings.Contains(m, "conflicted")) {
+		return true
+	}
+	if strings.Contains(m, "table with name "+hotCurrentTable+" does not exist") {
+		return true
+	}
+	if strings.Contains(m, "table with name "+hotPrevTable+" does not exist") {
+		return true
+	}
+	return false
 }
 
 // Close evicts all open tenant databases.
@@ -619,13 +719,12 @@ func (e *Engine) armFlushFromHot(tenant string, te *tenantEntry) error {
 
 type tenantEntry struct {
 	db        *sql.DB
-	snap      *sql.DB // second pool on the same connector; snapshot I/O must not occupy the writer
+	snap      *sql.DB // snapshot and L0 COPY; must not occupy the ingest handle
+	query     *sql.DB // live SELECT; must not occupy the ingest handle
 	connector *duckdb.Connector
 	path      string
-	// mu serializes access to the embedded database: a flush is a multi-statement
-	// catalog sequence (rename the hot table aside, recreate it), so a write must
-	// hold this exclusively while reads take it shared. Overlapping a write with
-	// any other operation lets a statement observe the table mid-rename.
+	// mu serializes ingest against flush DDL (rename the hot table aside,
+	// recreate it). L0 COPY and live SELECT run unlocked on other handles.
 	mu sync.RWMutex
 }
 
@@ -685,14 +784,17 @@ func openTenant(dataDir, tenant string, cfg Config) (*tenantEntry, error) { //no
 		return nil, fmt.Errorf("engine: open duckdb: %w", err)
 	}
 	db := sql.OpenDB(connector)
-	// Pin the tenant store to a single connection: it is a single writer, and
-	// routing statements across pooled connections lets a reader observe a
-	// catalog snapshot from before a committed write on another connection.
+	// Pin each handle to a single connection: pooling inside one handle lets a
+	// reader observe a catalog snapshot from before a committed write on another
+	// connection of that same handle. Separate handles on this Connector are
+	// the in-process multi-connection pattern (ingest / snapshot / query).
 	db.SetMaxOpenConns(1)
 	snap := sql.OpenDB(connector)
 	snap.SetMaxOpenConns(1)
+	query := sql.OpenDB(connector)
+	query.SetMaxOpenConns(1)
 	metrics.DuckDBOpen(metrics.RoleEngine)
-	return &tenantEntry{db: db, snap: snap, connector: connector, path: path}, nil
+	return &tenantEntry{db: db, snap: snap, query: query, connector: connector, path: path}, nil
 }
 
 func (te *tenantEntry) ensureHotCurrent() error {
@@ -844,6 +946,10 @@ func (l *tenantLRU) evictOldest() {
 func closeTenantDB(te *tenantEntry) {
 	if te == nil {
 		return
+	}
+	if te.query != nil {
+		_ = te.query.Close()
+		te.query = nil
 	}
 	if te.snap != nil {
 		_ = te.snap.Close()
