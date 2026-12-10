@@ -917,7 +917,7 @@ charts are a sibling task. See [`STORE.md`](STORE.md) and
 
 ### Merge-time materializations (2026-08)
 
-**Decision:** named read-only SQL runs after merge dest rename (`internal/store/materialize`), writing `<tenant>/materializations/<name>/<ts>-<id>.parquet`. Grafana queries `mat_<name>` via `/sql`. This is not `ROLLUP_STEPS` (labels dropped; PromQL unused). Empty config is a merge no-op. Shared RO (`RUN_JOBS=false`) does not write.
+**Decision:** named read-only SQL runs after merge dest rename **and** after flush writes L0 (`internal/store/materialize`), writing `<tenant>/materializations/<name>/<ts>-<id>.parquet`. Grafana queries `mat_<name>` via `/sql`. This is not `ROLLUP_STEPS` (labels dropped; PromQL unused). Empty config is a merge/flush no-op. Shared RO (`RUN_JOBS=false`) does not write. Materialization parquet ages on `MATERIALIZATION_RETENTION_DAYS` (default 365) by `MAX(bucket)`, independent of raw `RETENTION_DAYS`.
 
 **References:** ClickHouse incremental materialized views —
 https://clickhouse.com/docs/concepts/features/materialized-views/incremental-materialized-view
@@ -926,5 +926,5 @@ https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/
 ; dbt incremental merge —
 https://docs.getdbt.com/docs/build/incremental-strategy .
 
-**Consequences:** extra COPY per configured name per merge, capped by existing DuckDB limits. Compaction identity is dest basename + `.compacted` sidecar. v1 serving API is `/sql` only.
+**Consequences:** extra COPY per configured name per merge dest and per flush L0, capped by existing DuckDB limits and the extra-instance gate. Compaction identity is dest basename + `.compacted` sidecar (write dest, then compact sources). v1 serving API is `/sql` only. Retention deletes a mat file only when `MAX(bucket)` is a real timestamp strictly before the 365d cutoff; missing `bucket` / unreadable / NULL max is skipped so arbitrary-schema names are not treated as expired rollups. See [`STORE.md`](STORE.md) and [`CONFIG.md`](CONFIG.md).
 
