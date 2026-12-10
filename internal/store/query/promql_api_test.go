@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -244,6 +245,64 @@ func TestPromQLRangeRate(t *testing.T) {
 	mustJSON(t, env.Data, &data)
 	if data.ResultType != "matrix" {
 		t.Fatalf("resultType = %q", data.ResultType)
+	}
+}
+
+func TestPromQLRangeRateDoesNotInventCoresAcrossGaps(t *testing.T) {
+	dataDir := t.TempDir()
+	base := time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)
+	labels := `cpu="total",container="app",namespace="user-fqsejat4-apps"`
+	val := 100.0
+	var rows []testparquet.SegRow
+	addBlock := func(start time.Time, n int) {
+		for i := 0; i < n; i++ {
+			ts := start.Add(time.Duration(i) * 15 * time.Second)
+			rows = append(rows, testparquet.SegRow{
+				Name:   "container_cpu_usage_seconds_total",
+				Labels: labels,
+				Value:  val,
+				Ts:     ts,
+			})
+			val += 0.01 * 15
+		}
+	}
+	addBlock(base, 80)
+	addBlock(base.Add(12*time.Hour), 80)
+	testparquet.WriteSegmentRows(t, filepath.Join(dataDir, promTenant, "tiers", "L0", "cpu.parquet"), rows)
+
+	srv := promServer(t, promConfig(dataDir))
+	start := unixStr(base.Add(-time.Hour))
+	end := unixStr(base.Add(13 * time.Hour))
+	_, env := promGet(t, srv.URL+"/"+promTenant+"/api/v1/query_range?query="+urlq(`sum(rate(container_cpu_usage_seconds_total{cpu="total"}[5m]))`)+"&start="+start+"&end="+end+"&step=900")
+	if env.Status != "success" {
+		t.Fatalf("env=%+v", env)
+	}
+	var data promQueryData
+	mustJSON(t, env.Data, &data)
+	var result []struct {
+		Values [][2]any `json:"values"`
+	}
+	mustJSON(t, data.Result, &result)
+	max := 0.0
+	nFinite := 0
+	for _, s := range result {
+		for _, pt := range s.Values {
+			sval, _ := pt[1].(string)
+			v, err := strconv.ParseFloat(sval, 64)
+			if err != nil || math.IsNaN(v) {
+				continue
+			}
+			nFinite++
+			if v > max {
+				max = v
+			}
+		}
+	}
+	if nFinite == 0 {
+		t.Fatal("want finite rate() points in the dense 0.01-core blocks")
+	}
+	if max > 1 {
+		t.Fatalf("rate() max = %v cores over a 0.01-core counter with a 12h gap", max)
 	}
 }
 
