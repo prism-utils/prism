@@ -1,6 +1,6 @@
 # Spec: Writer PromQL reads live hot (no request-path COPY)
 
-Status: IN_REVIEW
+Status: CHANGES_REQUESTED
 
 - **Slug / branch:** `cursor/unified-query-billing-mat-a2e2`
 - **Owner phase:** developer
@@ -62,18 +62,27 @@ without copying the hot buffer first.
 - [x] Flush exclusive lock is DDL-only; COPY L0 does not hold query lock.
 - [x] Replica PromQL/`/sql` still pin ticker snapshot; never open `engine.duckdb`.
 - [x] `/sql` cannot mutate `hot_current` / `hot_prev`.
-- [x] Docs: STORE.md, CONFIG.md, MEMORY.md (no extra DuckDB instance on writer PromQL).
+- [ ] Docs: STORE.md, CONFIG.md, MEMORY.md (no extra DuckDB instance on writer PromQL).
+  STORE.md `QUERY_HOT_ONLY` / Auto-hot still say PromQL/`/sql`/`/query` open the hot snapshot; split writer (live tables) vs replica (ticker file) like the later PromQL section.
 - [x] `make lint test` green locally (`make full-tests` if I/O/wiring).
 - [x] Tests written first (a `test:` commit precedes implementation)
 
 ## 6. Mandatory review gates
 
 - [ ] **Gate 1 — Follows the guidelines** (CONTRIBUTING.md + DESIGN.md)
-- [ ] **Gate 2 — Tests cover edge cases** (TESTING.md: failure paths, boundaries, empty/oversized, cancellation, Validate rejection)
+  CONTRIBUTING §5 forbids landing code that leaves DESIGN.md untrue: PromQL/SQL/`hot_only` ADRs still describe request-path snapshot export / sandbox-only reads.
+- [x] **Gate 2 — Tests cover edge cases** (TESTING.md: failure paths, boundaries, empty/oversized, cancellation, Validate rejection)
 - [ ] **Gate 3 — Docs & comments match the task and the delivered code** (no drift)
+  DESIGN.md (export-fresh-snapshot, same sandbox view, hot_only=snapshot); STORE.md Auto-hot; `sql_test.go` “flushes a fresh hot snapshot”; `ExportHotSnapshotIfStale` still called “the query-path export”.
 - [ ] **Gate 4 — Comments are atomic** — none reference another code location (CONTRIBUTING.md §3.8)
+  `engine.go` `flushing` field comment names `flushTenant`; describe the lock/COPY window without a function name.
 - [ ] Full docs/REVIEW.md checklist passes
+  REVIEW.md red flag: behavior change leaves DESIGN.md describing something untrue. Fix Gate 1/3/4 plus STORE.md Auto-hot.
 
 ## 7. Reviewer notes
 
-_(empty until first review)_
+Reviewer re-ran `make lint` (0 issues), `make test` (cached green), then `go test -count=1 -race -tags duckdb_arrow ./internal/store/engine ./internal/store/query ./cmd/prism-store` (PASS) and `make store-integration` (PASS). `make e2e` timed out in `TestPromQLEndToEnd` `composeUp` (10m, docker busy with concurrent buildx) — not attributed to this diff; `promql-e2e` is Docker-gated and standalone per TESTING.md.
+
+Passed: `test:` (`abe1e0b`) before `feat:` (`0c89043`); writer PromQL/`GET /query` use `WithQuery` + live `hot_current`/`hot_prev` ∪ L* (skip `/hot/`); no request-path `ExportHotSnapshot`/`IfStale`; replica corrupt `engine.duckdb` still 200; flush COPY unlocked on snap; `/sql` INSERT into hot is 400.
+
+Failed: DESIGN.md + STORE.md Auto-hot/`QUERY_HOT_ONLY` + stale comments (Gate 1/3); `flushing` comment names `flushTenant` (Gate 4).
