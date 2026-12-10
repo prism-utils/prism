@@ -1,7 +1,8 @@
 # Namespace-labeled 5m billing gauges. PromQL does not read this schema;
 # Grafana /sql uses mat_ns_billing_5m. Counters: per-series (last-first)/300
 # then sum. Gauges: last-in-bucket then sum (pod_running_count is a count).
-# CPU/memory usage ignore cadvisor id="/" and empty/POD container cgroups.
+# CPU/memory usage ignore cadvisor id="/" , empty/POD cgroups, and per-cpu
+# modes (keep cpu="total" or unlabeled).
 # Labels are Prometheus text.
 materializations:
   - name: ns_billing_5m
@@ -18,6 +19,8 @@ materializations:
           ts,
           contains(',' || COALESCE(labels, '') || ',', ',id="/",') AS is_root_id,
           regexp_extract(',' || COALESCE(labels, '') || ',', ',container="([^"]*)"', 1) AS container,
+          contains(',' || COALESCE(labels, '') || ',', ',cpu="') AS has_cpu_label,
+          contains(',' || COALESCE(labels, '') || ',', ',cpu="total",') AS is_cpu_total,
           contains(',' || COALESCE(labels, '') || ',', ',resource="cpu",') AS is_cpu_req,
           contains(',' || COALESCE(labels, '') || ',', ',resource="memory",') AS is_mem_req,
           contains(',' || COALESCE(labels, '') || ',', ',phase="Running",') AS is_running
@@ -43,6 +46,11 @@ materializations:
           AND NOT (
             metric = 'container_cpu_usage_seconds_total'
             AND (container = '' OR container = 'POD')
+          )
+          AND NOT (
+            metric = 'container_cpu_usage_seconds_total'
+            AND has_cpu_label
+            AND NOT is_cpu_total
           )
         GROUP BY bucket, namespace, labels, metric
       ),
