@@ -1,0 +1,100 @@
+# Namespace-labeled 5m billing gauges. PromQL does not read this schema;
+# Grafana /sql uses mat_ns_billing_5m. Counters: per-series (last-first)/300
+# then sum. Gauges: last-in-bucket then sum (pod_running_count is a count).
+# CPU/memory usage ignore cadvisor id="/". Labels are Prometheus text.
+materializations:
+  - name: ns_billing_5m
+    on: metrics
+    minTier: 0
+    sql: |
+      WITH labeled AS (
+        SELECT
+          time_bucket(INTERVAL '5 minutes', ts) AS bucket,
+          regexp_extract(',' || COALESCE(labels, '') || ',', ',namespace="([^"]*)"', 1) AS namespace,
+          "__name__" AS metric,
+          labels,
+          value,
+          ts,
+          contains(',' || COALESCE(labels, '') || ',', ',id="/",') AS is_root_id,
+          contains(',' || COALESCE(labels, '') || ',', ',resource="cpu",') AS is_cpu_req,
+          contains(',' || COALESCE(labels, '') || ',', ',resource="memory",') AS is_mem_req,
+          contains(',' || COALESCE(labels, '') || ',', ',phase="Running",') AS is_running
+        FROM merge_output
+      ),
+      named AS (
+        SELECT * FROM labeled WHERE namespace <> ''
+      ),
+      series_counter AS (
+        SELECT
+          bucket,
+          namespace,
+          labels,
+          metric,
+          (last(value ORDER BY ts) - first(value ORDER BY ts)) / 300.0 AS rate
+        FROM named
+        WHERE metric IN (
+          'container_cpu_usage_seconds_total',
+          'container_network_receive_bytes_total',
+          'container_network_transmit_bytes_total'
+        )
+          AND NOT (metric = 'container_cpu_usage_seconds_total' AND is_root_id)
+        GROUP BY bucket, namespace, labels, metric
+      ),
+      series_gauge AS (
+        SELECT
+          bucket,
+          namespace,
+          labels,
+          metric,
+          last(value ORDER BY ts) AS last_value,
+          is_cpu_req,
+          is_mem_req,
+          is_running
+        FROM named
+        WHERE metric IN (
+          'container_memory_working_set_bytes',
+          'kube_pod_container_resource_requests',
+          'kube_pod_status_phase',
+          'kube_persistentvolumeclaim_resource_requests_storage_bytes',
+          'kubelet_volume_stats_used_bytes'
+        )
+          AND NOT (metric = 'container_memory_working_set_bytes' AND is_root_id)
+        GROUP BY bucket, namespace, labels, metric, is_cpu_req, is_mem_req, is_running
+      ),
+      counters AS (
+        SELECT
+          bucket,
+          namespace,
+          SUM(rate) FILTER (WHERE metric = 'container_cpu_usage_seconds_total') AS cpu_usage_cores,
+          SUM(rate) FILTER (WHERE metric = 'container_network_receive_bytes_total') AS net_rx_bytes_per_sec,
+          SUM(rate) FILTER (WHERE metric = 'container_network_transmit_bytes_total') AS net_tx_bytes_per_sec
+        FROM series_counter
+        GROUP BY bucket, namespace
+      ),
+      gauges AS (
+        SELECT
+          bucket,
+          namespace,
+          SUM(last_value) FILTER (WHERE metric = 'container_memory_working_set_bytes') AS memory_working_set_bytes,
+          SUM(last_value) FILTER (WHERE metric = 'kube_pod_container_resource_requests' AND is_cpu_req) AS cpu_request_cores,
+          SUM(last_value) FILTER (WHERE metric = 'kube_pod_container_resource_requests' AND is_mem_req) AS memory_request_bytes,
+          COUNT(*) FILTER (WHERE metric = 'kube_pod_status_phase' AND is_running) AS pod_running_count,
+          SUM(last_value) FILTER (WHERE metric = 'kube_persistentvolumeclaim_resource_requests_storage_bytes') AS pvc_request_bytes,
+          SUM(last_value) FILTER (WHERE metric = 'kubelet_volume_stats_used_bytes') AS pvc_used_bytes
+        FROM series_gauge
+        GROUP BY bucket, namespace
+      )
+      SELECT
+        COALESCE(c.bucket, g.bucket) AS bucket,
+        COALESCE(c.namespace, g.namespace) AS namespace,
+        c.cpu_usage_cores,
+        g.memory_working_set_bytes,
+        g.cpu_request_cores,
+        g.memory_request_bytes,
+        g.pod_running_count,
+        g.pvc_request_bytes,
+        g.pvc_used_bytes,
+        c.net_rx_bytes_per_sec,
+        c.net_tx_bytes_per_sec
+      FROM counters c
+      FULL OUTER JOIN gauges g ON c.bucket = g.bucket AND c.namespace = g.namespace

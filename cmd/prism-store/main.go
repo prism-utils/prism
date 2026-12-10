@@ -165,6 +165,7 @@ type serverConfig struct {
 	segmentsPerTier               int
 	maxSegmentBytes               int64
 	retentionDays                 int
+	materializationRetentionDays  int
 	maxLogFiles                   int
 	logsRefreshInterval           time.Duration
 	logsRefreshMaxActs            int
