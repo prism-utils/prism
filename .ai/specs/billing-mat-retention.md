@@ -1,9 +1,9 @@
 # Spec: ns_billing_5m materialize + 365d retention
 
-Status: CHANGES_REQUESTED
+Status: IN_REVIEW
 
 - **Slug / branch:** `cursor/billing-mat-1y-a2e2`
-- **Owner phase:** developer
+- **Owner phase:** reviewer
 - **Depends on:** `unified-query-live-hot` (#204, on main)
 
 ## 1. Task
